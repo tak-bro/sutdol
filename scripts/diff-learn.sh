@@ -62,7 +62,7 @@ JSON
 printf '%s\n' '{"ops": [{"op": "create", "observation": "", "text": "PR 번호는 gh pr list 로 먼저 확인한다.", "kind": "lesson", "facts": ["{fact:0}"]}]}' >"$T/answer-ops.json"
 # failing model: events only. With no answer file the stub exits 1 on every call, so facts stay empty and `tried`
 # stays 0 on both sides.
-case $STAGE in retain|real|judge) rm -f "$T/answer.json" "$T/answer-ops.json" ;; esac
+case $STAGE in retain|real|judge|act) rm -f "$T/answer.json" "$T/answer-ops.json" ;; esac
 STUB_OPS_SERIES=
 if [ "$STAGE" = consolidate ] || [ "$STAGE" = recall ]; then
   rm -f "$T/answer-ops.json"
@@ -84,7 +84,7 @@ run_side() {
       AUTO_HARVEST_STATE_DIR="$d/ah-state" IMPROVE_MODEL_CMD="python3 $HERE/diff-learn/stub.py" \
       STUB_ANSWER="$T/answer.json" STUB_ANSWER_OPS="$T/answer-ops.json" STUB_LOG="$d/prompts.jsonl" STUB_EXIT1="$STUB_EXIT1_CALLS" STUB_NOANSWER="$STUB_NOANSWER_CALLS" STUB_OPS_SERIES="$STUB_OPS_SERIES" \
       NOTIFY_CMD=true LANE_RUNNER="$HOST" IMPROVE_NOW="$NOW" LEARN_HOLDOUT_PCT=30 AGENT_CONFIG="$AGENT_CONFIG" \
-      IMPROVE_REPO="$T/repo" "$@" >>"$d/stdout.txt" 2>>"$d/stderr.txt"
+      IMPROVE_REPO="$T/repo" ${ACT_ENV[@]+"${ACT_ENV[@]}"} "$@" >>"$d/stdout.txt" 2>>"$d/stderr.txt"
 }
 
 # steps for the stage; each step is a learn subcommand line.
@@ -99,7 +99,10 @@ case $STAGE in
   # second run on the same data writes no row; the third has more sessions (a settled verdict decides). Slice 06 compares
   # only the verdict half: promote/route/cleanup/notify arrive with the act stage.
   judge) STEPS=("retain --today $TODAY" "jseed 1" "judge" "judge" "jseed 2" "judge") ;;
-  act) die "stage not wired yet (fixtures arrive with its slice)" ;;
+  # act: a real bare repo + clone per side (arepo), observations that act (aseed), then three judge runs: the first
+  # promotes/routes (a CI that is red once and one that is always red fail), the second retries (one succeeds, one gives
+  # up and notifies), the third finds nothing left to try
+  act) STEPS=("arepo" "retain --today $TODAY" "aseed" "judge" "judge" "judge") ;;
 esac
 case $STAGE in
   retain|self-test|real) TABLES=(events days); PRIMARY=events ;;
@@ -107,6 +110,7 @@ case $STAGE in
   consolidate) TABLES=(events days facts observations evidence history); PRIMARY=observations ;;
   recall) TABLES=(events days facts observations evidence history); PRIMARY=observations ;;
   judge) TABLES=(events days facts observations evidence history verdicts); PRIMARY=verdicts ;;
+  act) TABLES=(observations evidence history verdicts); PRIMARY=history ;;
 esac
 
 RECALL_SQL="
@@ -123,9 +127,23 @@ INSERT OR IGNORE INTO observations (id, scope, text, kind, status, created, upda
 INSERT OR IGNORE INTO evidence (obs, fact) VALUES ('obs-extra-1', 'f-A-1'), ('obs-extra-2', 'f-A-2'), ('obs-extra-3', 'f-A-1'),
   ('obs-extra-3', 'f-B-1'), ('obs-extra-4', 'f-A-1');
 "
+# act_env <side> — git, gh, CI, issue and notify stubs of one side; GIT_* pinned so both sides commit the same SHAs
+ACT_ENV=()
+act_env() {
+  local d="$T/$1"
+  printf '#!/bin/sh\nexec python3 %s "$@"\n' "$HERE/diff-learn/act-gh.py" >"$T/gh.sh"; chmod +x "$T/gh.sh"
+  ACT_ENV=(IMPROVE_REPO="$d/repo" IMPROVE_BASE=origin/main CI_CMD="sh $HERE/diff-learn/act-ci.sh" GH_CMD="$T/gh.sh"
+           GH_LOG="$d/gh.log" LEARN_ISSUE_CMD="python3 $HERE/diff-learn/act-issue.py" ISSUE_LOG="$d/issue.log"
+           NOTIFY_CMD="sh $HERE/diff-learn/act-notify.sh" NOTIFY_LOG="$d/notify.log" CI_LOG="$d/ci.log"
+           CI_STATE="$d/ci-state" GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.com GIT_COMMITTER_NAME=t
+           GIT_COMMITTER_EMAIL=t@example.com GIT_AUTHOR_DATE=2026-11-08T00:00:00Z GIT_COMMITTER_DATE=2026-11-08T00:00:00Z)
+}
 drive() { # drive <side> <python|sutdol>
   local side=$1 prog=$2 step code
   for step in "${STEPS[@]}"; do
+    if [ "$STAGE" = act ]; then act_env "$side"; fi
+    if [ "$step" = arepo ]; then mkdir -p "$T/$side"; env "${ACT_ENV[@]}" "$HERE/diff-learn/act-repo.sh" "$T/$side" >/dev/null || exit 1; continue; fi
+    if [ "$step" = aseed ]; then python3 "$HERE/diff-learn/act-seed.py" "$T/$side/state" || exit 1; continue; fi
     if [ "$step" = sql ]; then sqlite3 "$T/$side/state/learn.db" "$RECALL_SQL" || exit 1; continue; fi
     if [ "${step%% *}" = jseed ]; then python3 "$HERE/diff-learn/judge-seed.py" "$T/$side/state" ${step#jseed } || exit 1; continue; fi
     if [ "${step%% *}" = seed ]; then "$HERE/diff-learn/seed.sh" "$T/$side/state/learn.db" ${step#seed } || exit 1; continue; fi
@@ -143,10 +161,29 @@ dump() { "$HERE/diff-learn/dump.sh" "$T/$1/state/learn.db" "${TABLES[@]}"; }
 dump a >"$T/a.dump"
 dump b >"$T/b.dump"
 # recall and judge also compare recall.json bytes and stdout
-if [ "$STAGE" = recall ] || [ "$STAGE" = judge ]; then
+if [ "$STAGE" = recall ] || [ "$STAGE" = judge ] || [ "$STAGE" = act ]; then
   for s in a b; do { echo "== recall.json"; cat "$T/$s/state/recall.json" 2>/dev/null || echo "(no recall.json)"; } >>"$T/$s.dump"; done
   # both consolidate stdout lines + status stdout
   for s in a b; do { echo "== stdout"; cat "$T/$s/stdout.txt"; } >>"$T/$s.dump"; done
+fi
+if [ "$STAGE" = act ]; then
+  # what acting left outside learn.db: the stub logs, the promoted commits as the bare repo holds them (the branch is
+  # deleted after the merge, the object stays), exposures.jsonl byte for byte after cleanup, shown/ listing
+  for s in a b; do
+    d="$T/$s"
+    {
+      for log in gh ci issue notify; do echo "== $log.log"; cat "$d/$log.log" 2>/dev/null || echo "(no $log.log)"; done
+      echo "== promoted commits"
+      sqlite3 "$d/state/learn.db" "SELECT reason FROM history WHERE status = 'promoted' ORDER BY rowid" | awk '{print $NF}' |
+        grep -E '^[0-9a-f]{40}$' | while read -r sha; do git --git-dir "$d/bare.git" show --format=fuller "$sha"; done
+      echo "== exposures.jsonl"; cat -A "$d/state/exposures.jsonl" 2>/dev/null || echo "(none)"
+      echo "== shown"; ls -1 "$d/state/shown" 2>/dev/null || echo "(none)"
+    } >>"$T/$s.dump"
+  done
+  # the side's own temp dir shows in OS error texts (history reasons, notify): same name on both sides
+  for s in a b; do sed -i.bak "s#$T/$s#<side>#g" "$T/$s.dump"; rm -f "$T/$s.dump.bak"; done
+  grep -q '^commit [0-9a-f]\{40\}' "$T/a.dump" || die "no promoted commit from python: the act path was not exercised"
+  grep -q 'issue' "$T/a.dump" && grep -q -- '--no-merge' "$T/a.dump" || die "no issue routed by python"
 fi
 if [ "$STAGE" = recall ]; then
   # hook contract: learn-recall.py (read-only) fed the same payloads, built from python's recall.json, against each side
@@ -159,7 +196,7 @@ if [ "$STAGE" = recall ]; then
   grep -q '^== call .*rc=0' "$T/a.dump" || die "hook contract not exercised (no hook call ran)"
 fi
 # prompts the model saw, nonce-normalized
-if [ "$STAGE" != real ] && [ "$STAGE" != retain ] && [ "$STAGE" != judge ]; then   # no model call on the compared path before slice 03
+if [ "$STAGE" != real ] && [ "$STAGE" != retain ] && [ "$STAGE" != judge ] && [ "$STAGE" != act ]; then   # no model call on the compared path before slice 03
   for s in a b; do { echo "== prompts"; sed -E 's/[0-9a-f]{12}/<nonce>/g' "$T/$s/prompts.jsonl" 2>/dev/null; } >>"$T/$s.dump"; done
 fi
 

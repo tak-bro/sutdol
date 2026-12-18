@@ -114,7 +114,7 @@ fn clip(v: Option<&Value>, limit: usize) -> String {
     clip_str(&text, limit)
 }
 
-fn clip_str(text: &str, limit: usize) -> String {
+pub(crate) fn clip_str(text: &str, limit: usize) -> String {
     clip_chars(strip(&sub_str(&WS, text, " ")), limit).to_string()
 }
 

@@ -64,6 +64,49 @@ pub fn splitlines(s: &str) -> Vec<&str> {
     out
 }
 
+/// Python `repr(str)`: single quotes unless the text holds one and no double quote; backslash, quote, \n \r \t and
+/// control characters escaped.
+pub fn repr(s: &str) -> String {
+    let q = if s.contains('\'') && !s.contains('"') {
+        '"'
+    } else {
+        '\''
+    };
+    let mut out = String::from(q);
+    for c in s.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if c == q => {
+                out.push('\\');
+                out.push(c);
+            }
+            c if c.is_control() && (c as u32) < 0x100 => {
+                out.push_str(&format!("\\x{:02x}", c as u32))
+            }
+            c if c.is_control() => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push(q);
+    out
+}
+
+/// Python `str(OSError)` for an error on `path`: `[Errno 2] No such file or directory: '/x'`. An error without an errno
+/// keeps Rust's text.
+pub fn os_error(e: &std::io::Error, path: &str) -> String {
+    match e.raw_os_error() {
+        Some(n) => {
+            let text = e.to_string();
+            let msg = text.split(" (os error").next().unwrap_or(&text);
+            format!("[Errno {n}] {msg}: {}", repr(path))
+        }
+        None => e.to_string(),
+    }
+}
+
 static ALPHA: LazyLock<Regex> = LazyLock::new(|| compile(r"\A\p{L}+\z", ""));
 
 /// `str.isalpha()`: non-empty, every code point a letter (Unicode category L*).

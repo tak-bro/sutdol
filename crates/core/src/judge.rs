@@ -1,12 +1,13 @@
 //! Ports learn.py `read_exposures`, `one_sided_p`, `arm_counts` and the verdict half of `cmd_judge`.
 //!
-//! Not ported yet (slice 07): the acting loop (`act_on`, promote, route_issue), `cleanup` and `SI.notify`. A judge run
-//! here decides win/loss/guard/open, retires and promotes-to-winner, and writes recall.json; it never acts.
+//! The acting loop, `cleanup` and `SI.notify` live in `act.rs`; `run` calls them in Python's order.
 
-use crate::clock::utc_stamp;
+use crate::act::{act_all, cleanup, notify};
+use crate::clock::{utc_now, utc_stamp};
 use crate::config::Config;
 use crate::consolidate::{note, set_status};
 use crate::pyjson::py_str;
+use crate::pystr::clip;
 use crate::recall::write_recall;
 use crate::runner::runner_ok;
 use crate::store::connect;
@@ -146,7 +147,7 @@ struct Prev {
     counts: [Option<i64>; 4],
 }
 
-/// `cmd_judge` up to the acting loop. Returns the decided lines (`retired <id>`), or None when this host is not the
+/// `cmd_judge`. Returns the decided lines (`retired <id>`), or None when this host is not the
 /// lane runner.
 pub fn run(cfg: &Config) -> Result<Option<Vec<String>>, Box<dyn std::error::Error>> {
     if !runner_ok(&cfg.lane_runner) {
@@ -240,9 +241,18 @@ pub fn run(cfg: &Config) -> Result<Option<Vec<String>>, Box<dyn std::error::Erro
             set_status(&con, &id, "winner", &why)?;
         }
     }
-    // slice 07: the acting loop goes here, then `cleanup`
+    decided.extend(act_all(cfg, &con)?);
     write_recall(&con, cfg)?;
-    // slice 07: SI.notify of the decided lines
+    cleanup(cfg, utc_now());
+    if !decided.is_empty() {
+        let body = decided.join("\n");
+        notify(
+            cfg,
+            &format!("learn: {} decided", decided.len()),
+            clip(&body, 500),
+            false,
+        );
+    }
     println!(
         "judge: {}",
         if decided.is_empty() {

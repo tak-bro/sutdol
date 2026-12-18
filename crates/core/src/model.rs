@@ -49,7 +49,7 @@ pub fn model_argv(model: &str, schema: &Value) -> Vec<String> {
 }
 
 /// Last `n` code points (Python `s[-n:]`).
-fn tail(s: &str, n: usize) -> &str {
+pub(crate) fn tail(s: &str, n: usize) -> &str {
     let count = s.chars().count();
     match s.char_indices().nth(count.saturating_sub(n)) {
         Some((i, _)) => &s[i..],
@@ -80,7 +80,7 @@ fn call_model(cfg: &Config, prompt: &str, argv: Vec<String>) -> String {
     }
 }
 
-fn run_with_timeout(
+pub(crate) fn run_with_timeout(
     argv: &[String],
     cwd: &std::path::Path,
     input: &str,
@@ -93,7 +93,15 @@ fn run_with_timeout(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| {
+            // Python names the missing program, or the missing cwd when that is what is absent
+            let name = if cwd.is_dir() {
+                argv[0].as_str()
+            } else {
+                &cwd.to_string_lossy()
+            };
+            crate::pystr::os_error(&e, name)
+        })?;
     // Feed stdin and drain both pipes on threads so a full pipe never blocks the child.
     let mut stdin = child.stdin.take().expect("piped stdin");
     let data = input.to_owned();
@@ -112,10 +120,12 @@ fn run_with_timeout(
     let out = drain(Box::new(child.stdout.take().expect("piped stdout")));
     let err = drain(Box::new(child.stderr.take().expect("piped stderr")));
     let deadline = Instant::now() + timeout;
+    // Python's TimeoutExpired text, the argv list repr included: it reaches history rows (route_issue), so it is kept
     let timed_out = || {
+        let list: Vec<String> = argv.iter().map(|a| crate::pystr::repr(a)).collect();
         format!(
-            "Command '{}' timed out after {} seconds",
-            argv.join(" "),
+            "Command '[{}]' timed out after {} seconds",
+            list.join(", "),
             timeout.as_secs()
         )
     };

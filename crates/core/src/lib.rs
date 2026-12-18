@@ -3,6 +3,7 @@
 //! M1 ports agent-config `claude/tools/learn.py` (retain -> consolidate -> judge) behind a transcript
 //! adapter, so later milestones can add other agents and layers without touching the judge.
 
+pub mod act;
 pub mod clock;
 pub mod config;
 pub mod consolidate;
