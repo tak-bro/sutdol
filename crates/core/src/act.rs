@@ -421,6 +421,16 @@ pub(crate) fn is_protected(root: &Path, path: &str) -> bool {
     }
 }
 
+// Check every component below the checkout, including on the newly fetched base.
+fn regular_skill(root: &Path, rel: &str) -> bool {
+    let path = root.join(rel);
+    path.ancestors()
+        .skip(1)
+        .take_while(|p| *p != root)
+        .all(|p| p.symlink_metadata().is_ok_and(|m| m.is_dir()))
+        && path.symlink_metadata().is_ok_and(|m| m.is_file())
+}
+
 /// learn.py `skill_target`: `skill:<name>` -> the SKILL.md path (agent-skills first), None when absent or protected.
 fn skill_target(cfg: &Config, name: &str) -> Option<String> {
     let root = &cfg.improve_repo;
@@ -433,7 +443,7 @@ fn skill_target(cfg: &Config, name: &str) -> Option<String> {
         format!("claude/skills/{name}/SKILL.md"),
     ] {
         // a regular file only: a link is skipped like Python's `isfile and not islink`
-        if std::fs::symlink_metadata(root.join(&rel)).is_ok_and(|m| m.is_file()) {
+        if regular_skill(root, &rel) {
             return if is_protected(root, &rel) {
                 None
             } else {
@@ -497,6 +507,13 @@ fn promote_skill(cfg: &Config, obs: &Obs, target: &str) -> (bool, String) {
         let path = wt.join(target);
         // invalid UTF-8 is a failed promotion here; Python's strict read raises UnicodeDecodeError and judge crashes
         let shown = path.to_string_lossy();
+        if !regular_skill(&wt, target) {
+            let why = match path.symlink_metadata() {
+                Err(e) => pystr::os_error(&e, &shown),
+                Ok(_) => format!("unsafe skill path: {target}"),
+            };
+            return Err(why);
+        }
         let old = std::fs::read_to_string(&path).map_err(|e| pystr::os_error(&e, &shown))?;
         let Some((offset, block)) = add_learned(&old, &obs.text, &obs.id) else {
             return Ok((true, format!("already in {target}")));
@@ -661,6 +678,19 @@ pub fn act_all(cfg: &Config, con: &Connection) -> rusqlite::Result<Vec<String>> 
         .collect::<Result<_, _>>()?;
     let mut decided = Vec::new();
     for obs in acting {
+        // A pending winner may have been guarded since its last landing attempt.
+        // Require two consecutive wins to resume after a non-win.
+        if obs.status == "winner"
+            && con.query_row(
+                "SELECT EXISTS(SELECT 1 FROM (
+                SELECT verdict FROM verdicts WHERE obs=? ORDER BY rowid DESC LIMIT 2
+            ) WHERE verdict IS NOT 'win')",
+                [&obs.id],
+                |r| r.get::<_, bool>(0),
+            )?
+        {
+            continue;
+        }
         if obs.kind != "lesson" && obs_sessions(con, &obs.id)? < ISSUE_SESSIONS {
             continue;
         }

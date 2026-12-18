@@ -25,8 +25,10 @@ const TEXT_MAX: usize = 600; // an event's error text / correction as stored
 const CALL_MAX: usize = 300; // the call it answers
 const QUOTE_MAX: usize = 200;
 /// Inputs never stored: file bodies, edits, scripts, prompts. Only the call's shape (path, pattern, skill) is.
-const BODY_KEYS: [&str; 8] = [
+const BODY_KEYS: [&str; 10] = [
     "content",
+    "oldText",
+    "newText",
     "new_string",
     "old_string",
     "edits",
@@ -345,12 +347,21 @@ pub fn run(
     if !walk.is_empty() {
         let (events, complete) = walk_days(source, &walk)?;
         let tx = con.transaction()?;
+        if rebuild {
+            for d in &walk {
+                tx.execute("UPDATE days SET events_done=0 WHERE day=?", [d])?;
+            }
+        }
         for e in &events {
-            added += tx.execute(
+            let inserted = tx.execute(
                 "INSERT OR IGNORE INTO events (id, session, project, day, ts, kind, sig, scopes, quote, text, context, human) \
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
                 rusqlite::params![e.id, e.session, e.project, e.day, e.ts, e.kind, e.sig, e.scopes, e.quote, e.text, e.context, e.human],
             )?;
+            added += inserted;
+            if inserted > 0 && done.contains_key(&e.day) {
+                tx.execute("UPDATE days SET facts_done=0 WHERE day=?", [&e.day])?;
+            }
         }
         if complete {
             for d in &walk {

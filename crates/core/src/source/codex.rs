@@ -75,37 +75,13 @@ fn human_row(ts: &str, uuid: String, text: String, headless: bool) -> Value {
     }
 }
 
-/// What pass 1 learns about a file before any row is translated.
-struct Header {
-    /// some `item_completed` `UserMessage` exists: the old `user_message` rows duplicate it and are ignored
-    items_have_user: bool,
-    /// the first `session_meta` says `codex exec` (originator `codex_exec` or source `exec`)
-    headless: bool,
-}
-
-fn scan_header(raw: &str) -> Header {
-    let mut h = Header {
-        items_have_user: false,
-        headless: false,
-    };
-    let mut meta_seen = false;
-    for line in raw.split('\n') {
-        let Ok(row) = serde_json::from_str::<Value>(line) else {
-            continue;
-        };
-        let payload = &row["payload"];
-        if !meta_seen && row["type"] == "session_meta" {
-            meta_seen = true;
-            h.headless = payload["originator"] == "codex_exec" || payload["source"] == "exec";
-        }
-        if payload["type"] == "item_completed" && payload["item"]["type"] == "UserMessage" {
-            h.items_have_user = true;
-        }
-        if meta_seen && h.items_have_user {
-            break;
-        }
-    }
-    h
+fn headless_session(raw: &str) -> bool {
+    raw.lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .find(|row| row["type"] == "session_meta")
+        .is_some_and(|row| {
+            row["payload"]["originator"] == "codex_exec" || row["payload"]["source"] == "exec"
+        })
 }
 
 fn agent_row(ts: &str, uuid: String, text: String) -> Value {
@@ -141,13 +117,9 @@ fn translate(raw: &str) -> (String, String) {
     let mut project: Option<String> = None;
     let mut rows: Vec<Value> = Vec::new();
     let mut text = String::new();
-    // Two line-by-line passes keep only one parsed row alive: pass 1 reads the header facts, pass 2 translates.
-    // Newer files carry a typed turn as an item_completed UserMessage; a file that has any ignores the old
-    // `user_message` rows, or the same turn would count twice and trip the repeat correction rule.
-    let Header {
-        items_have_user,
-        headless,
-    } = scan_header(raw);
+    let headless = headless_session(raw);
+    // Pair duplicate representations only within one turn, in either order.
+    let mut last_user: Option<(bool, String)> = None;
     for (n, line) in raw.split('\n').enumerate() {
         let Ok(row) = serde_json::from_str::<Value>(line) else {
             continue;
@@ -184,7 +156,7 @@ fn translate(raw: &str) -> (String, String) {
                         }
                         _ => {}
                     }
-                } else if kind == Some("user_message") && !items_have_user {
+                } else if kind == Some("user_message") {
                     rows.extend(message_text(payload).map(|t| human_row(ts, uuid, t, headless)));
                 } else if kind == Some("agent_message") {
                     rows.extend(message_text(payload).map(|t| agent_row(ts, uuid, t)));
@@ -193,6 +165,20 @@ fn translate(raw: &str) -> (String, String) {
             _ => {}
         }
         for r in rows.drain(..) {
+            if r["type"] == "user"
+                && let Some(msg) = r["message"]["content"].as_str()
+            {
+                let legacy = payload["type"] == "user_message";
+                if last_user
+                    .take()
+                    .is_some_and(|(old, t)| old != legacy && t == msg)
+                {
+                    continue;
+                }
+                last_user = Some((legacy, msg.into()));
+            } else {
+                last_user = None;
+            }
             text.push_str(&format!("{r}\n"));
         }
     }

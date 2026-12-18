@@ -200,6 +200,7 @@ fn apply_op(
     op: &Value,
     live: &[Obs],
     fact_ids: &HashSet<String>,
+    exposed: &HashSet<String>,
 ) -> rusqlite::Result<Option<String>> {
     let Some(op) = op.as_object() else {
         return Ok(None);
@@ -253,6 +254,14 @@ fn apply_op(
         else {
             return Ok(None);
         };
+        // A judge or a preceding op may have changed the prompt snapshot.
+        if !con.query_row(
+            "SELECT EXISTS(SELECT 1 FROM observations WHERE id=? AND status=? AND text=? AND kind=?)",
+            [&known.id,&known.status,&known.text,&known.kind],
+            |r|r.get::<_,bool>(0),
+        )? {
+            return Ok(None);
+        }
         if kind_of_op == "delete" {
             set_status(con, &known.id, "retired", "consolidate-delete")?;
             return Ok(Some(known.id.clone()));
@@ -260,12 +269,36 @@ fn apply_op(
         if text.is_empty() {
             return Ok(None);
         }
-        con.execute(
-            "UPDATE observations SET text = ?, kind = ?, updated = ? WHERE id = ?",
-            rusqlite::params![text, kind, now, known.id],
-        )?;
-        note(con, &known.id, &text, &known.status, "update")?;
-        known.id.clone()
+        if (known.text != text || known.kind != kind)
+            && (known.status == "winner"
+                || exposed.contains(&known.id)
+                || con.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM verdicts WHERE obs=?)",
+                    [&known.id],
+                    |r| r.get::<_, bool>(0),
+                )?)
+        {
+            // Evidence transfers to the revision. Exposure rows and verdicts stay on the old id.
+            let next = short_id(&[scope, &text, &now, &known.id]);
+            con.execute(
+                "INSERT INTO observations (id,scope,text,kind,status,created,updated) VALUES(?,?,?,?,'candidate',?,?)",
+                rusqlite::params![next, scope, text, kind, now, now],
+            )?;
+            con.execute(
+                "INSERT INTO evidence SELECT ?,fact FROM evidence WHERE obs=?",
+                [&next, &known.id],
+            )?;
+            set_status(con, &known.id, "retired", "superseded")?;
+            note(con, &next, &text, &"candidate", "revision")?;
+            next
+        } else {
+            con.execute(
+                "UPDATE observations SET text = ?, kind = ?, updated = ? WHERE id = ?",
+                rusqlite::params![text, kind, now, known.id],
+            )?;
+            note(con, &known.id, &text, &known.status, "update")?;
+            known.id.clone()
+        }
     };
     for f in facts {
         con.execute(
@@ -316,6 +349,15 @@ pub fn consolidate_scope(
     model: &dyn Model,
     scope: &str,
 ) -> rusqlite::Result<(usize, bool)> {
+    consolidate_batch(con, model, scope, &HashSet::new())
+}
+
+fn consolidate_batch(
+    con: &mut Connection,
+    model: &dyn Model,
+    scope: &str,
+    exposed: &HashSet<String>,
+) -> rusqlite::Result<(usize, bool)> {
     let facts = load_facts(con, scope)?;
     let live = load_live(con, scope)?;
     let Ok(obj) = model.ask(&consolidate_prompt(scope, &live, &facts), &schema(), "ops") else {
@@ -325,7 +367,7 @@ pub fn consolidate_scope(
     let tx = con.transaction()?;
     let mut changed = BTreeSet::new();
     for op in obj["ops"].as_array().into_iter().flatten() {
-        if let Some(oid) = apply_op(&tx, scope, op, &live, &fact_ids)? {
+        if let Some(oid) = apply_op(&tx, scope, op, &live, &fact_ids, exposed)? {
             changed.insert(oid);
         }
     }
@@ -370,8 +412,12 @@ pub fn run(cfg: &Config, model: &dyn Model) -> Result<Option<Report>, Box<dyn st
         .query_map([SCOPES_MAX], |r| r.get(0))?
         .collect::<Result<_, _>>()?;
     let (mut changed, mut failed) = (0, 0);
+    let exposed = crate::judge::read_exposures(cfg)?
+        .into_iter()
+        .filter_map(|row| row.obs)
+        .collect();
     for s in &pending {
-        let (n, ok) = consolidate_scope(&mut con, model, s)?;
+        let (n, ok) = consolidate_batch(&mut con, model, s, &exposed)?;
         changed += n;
         failed += usize::from(!ok);
     }
