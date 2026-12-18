@@ -904,6 +904,34 @@ fn verdict(db: &rusqlite::Connection, cfg: &Config) -> String {
 }
 
 #[test]
+fn codex_exposures_join_rollout_events_and_trigger_the_guard() {
+    let (fx, db, cfg) = trial("active");
+    corrections(&db);
+    let path = fx.state.join("exposures.jsonl");
+    let prefix = "codex-rollout-2026-12-01T12-00-00-";
+    let mut rows = String::new();
+    for line in fs::read_to_string(&path).unwrap().lines() {
+        let mut row: serde_json::Value = serde_json::from_str(line).unwrap();
+        let session = row["session"].as_str().unwrap();
+        let new_id = format!("{prefix}{session}");
+        db.execute(
+            "UPDATE events SET session=? WHERE session=?",
+            [&new_id, session],
+        )
+        .unwrap();
+        row["session"] = new_id.into();
+        rows += &format!("{row}\n");
+    }
+    fs::write(path, rows).unwrap();
+    assert_eq!(verdict(&db, &cfg), "guard");
+    assert_eq!(
+        db.query_row("SELECT k_h FROM verdicts", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        15
+    );
+}
+
+#[test]
 fn review_guard_only_change() {
     let (fx, db, cfg) = trial("active");
     let path = fx.state.join("exposures.jsonl");

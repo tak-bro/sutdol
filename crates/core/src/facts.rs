@@ -96,6 +96,9 @@ fn event_scopes(e: &FactEvent) -> Vec<String> {
 pub fn facts_prompt(batch: &[&FactEvent]) -> String {
     let code = nonce();
     let mut out = FACTS_HEAD.replace("{code}", &code);
+    if batch.iter().any(|e| source(&e.session) != 0) {
+        out = out.replace("(Claude Code)", "(Claude Code, Codex or pi)");
+    }
     for e in batch {
         out.push_str(&format!(
             "\nevent: {}\nkind: {}\nscopes: {}\n----- BEGIN call {code} -----\n{}\n----- END call {code} -----\n----- BEGIN text {code} -----\n{}\n----- END text {code} -----\n",
@@ -163,6 +166,10 @@ pub fn check_fact(f: &Value, by_id: &HashMap<&str, &FactEvent>) -> Option<Fact> 
 /// The events offered to the model: PER_SIGNATURE per signature, the signature in the most sessions first
 /// (ties: earliest ts, then the signature).
 pub fn sample(events: &[FactEvent]) -> Vec<&FactEvent> {
+    ranked(events.iter())
+}
+
+fn ranked<'a>(events: impl IntoIterator<Item = &'a FactEvent>) -> Vec<&'a FactEvent> {
     let mut by_sig: HashMap<&str, Vec<&FactEvent>> = HashMap::new();
     for e in events {
         by_sig.entry(&e.sig).or_default().push(e);
@@ -207,6 +214,41 @@ fn load_untried(con: &Connection, day: &str) -> rusqlite::Result<Vec<FactEvent>>
     .collect()
 }
 
+// Session namespaces are assigned by the adapters. Index order breaks equal-use ties.
+fn source(session: &str) -> usize {
+    if session.starts_with("codex-") {
+        1
+    } else if session.starts_with("pi-") {
+        2
+    } else {
+        0
+    }
+}
+
+// Rank signatures within each agent. Retries pay for already offered events and
+// a source with no more candidates gives its unused share to the other agents.
+fn fair_sample(events: &[FactEvent], mut used: [usize; 3]) -> Vec<&FactEvent> {
+    let mut groups: [Vec<&FactEvent>; 3] = Default::default();
+    for e in events {
+        groups[source(&e.session)].push(e);
+    }
+    let mut queues = groups.map(|g| ranked(g).into_iter().peekable());
+    let mut picked = Vec::new();
+    for _ in used.iter().sum::<usize>()..WINDOWS_MAX as usize {
+        let Some(i) = (0..queues.len())
+            .filter(|&i| queues[i].peek().is_some())
+            .min_by_key(|&i| used[i])
+        else {
+            break;
+        };
+        if let Some(e) = queues[i].next() {
+            picked.push(e);
+            used[i] += 1;
+        }
+    }
+    picked
+}
+
 /// Offer the day's untried events to the model, WINDOWS_MAX per day across runs -> (facts kept, finished).
 pub fn retain_facts(
     con: &mut Connection,
@@ -214,14 +256,15 @@ pub fn retain_facts(
     day: &str,
 ) -> rusqlite::Result<(usize, bool)> {
     let rows = load_untried(con, day)?;
-    let offered: i64 = con.query_row(
-        "SELECT COUNT(*) FROM events WHERE day = ? AND tried = 1",
-        [day],
-        |r| r.get(0),
-    )?;
-    let budget = (WINDOWS_MAX - offered).max(0) as usize;
-    let mut picked = sample(&rows);
-    picked.truncate(budget);
+    let mut used = [0; 3];
+    let mut stmt = con
+        .prepare("SELECT session, count(*) FROM events WHERE day=? AND tried=1 GROUP BY session")?;
+    for row in stmt.query_map([day], |r| Ok((text_or_empty(r, 0)?, r.get::<_, usize>(1)?)))? {
+        let (session, n) = row?;
+        used[source(&session)] += n;
+    }
+    drop(stmt);
+    let picked = fair_sample(&rows, used);
     let schema = schema();
     let mut kept = 0;
     for batch in picked.chunks(BATCH) {
@@ -264,6 +307,37 @@ mod tests {
             text: "Could  not resolve\nto a PullRequest".into(),
             context: "gh pr view".into(),
         }
+    }
+
+    #[test]
+    fn fair_budget_includes_retries_and_lends_unused_slots() {
+        let mut rows = Vec::new();
+        for prefix in ["claude", "codex-", "pi-"] {
+            for i in 0..90 {
+                let id = format!("{prefix}{i}");
+                rows.push(ev(&id, &id, "09", &i.to_string()));
+            }
+        }
+        let counts = |used| {
+            let mut out = [0; 3];
+            for e in fair_sample(&rows, used) {
+                out[source(&e.session)] += 1;
+            }
+            out
+        };
+        assert_eq!(counts([0; 3]), [27, 27, 26]);
+        assert_eq!(counts([50, 0, 0]), [0, 15, 15]);
+        assert_eq!(counts([80, 0, 0]), [0, 0, 0]);
+        let mixed = fair_sample(&rows[..93], [0; 3]);
+        assert_eq!(mixed.len(), 80);
+        assert_eq!(mixed.iter().filter(|e| source(&e.session) == 1).count(), 3);
+        assert_eq!(
+            fair_sample(&rows[..180], [0; 3])
+                .iter()
+                .filter(|e| source(&e.session) == 1)
+                .count(),
+            40
+        );
     }
 
     #[test]
