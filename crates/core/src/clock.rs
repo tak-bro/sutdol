@@ -37,6 +37,34 @@ pub fn stamp(epoch: i64) -> String {
     )
 }
 
+/// Days since the epoch of a `YYYY-MM-DD` date (Python `date.fromisoformat`); None when it is not a real date.
+pub fn day_number(date: &str) -> Option<i64> {
+    let b = date.as_bytes();
+    let digits = |r: std::ops::Range<usize>| b[r].iter().all(u8::is_ascii_digit);
+    if b.len() != 10
+        || b[4] != b'-'
+        || b[7] != b'-'
+        || !digits(0..4)
+        || !digits(5..7)
+        || !digits(8..10)
+    {
+        return None;
+    }
+    let (y, m, d) = (
+        date[..4].parse().ok()?,
+        date[5..7].parse().ok()?,
+        date[8..].parse().ok()?,
+    );
+    let n = days_from_civil(y, m, d);
+    (y >= 1 && civil_from_days(n) == (y, m, d)).then_some(n)
+}
+
+/// `YYYY-MM-DD` of a day number (`date.isoformat()`).
+pub fn day_string(days: i64) -> String {
+    let (y, m, d) = civil_from_days(days);
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
 /// Python `datetime.fromisoformat(v.replace("Z", "+00:00")).astimezone(utc)`; a naive value is local time.
 /// Accepts `YYYY-MM-DD[T| ]HH:MM[:SS[.ffffff]][+HH:MM|-HH:MM|Z]` and a bare date.
 fn parse_iso(v: &str, local_offset: impl Fn() -> i64) -> Option<i64> {
@@ -144,5 +172,15 @@ mod tests {
             "2026-11-08T00:00:00Z"
         );
         assert_eq!(parse_iso("garbage", || 0), None);
+    }
+
+    #[test]
+    fn day_numbers_round_trip_and_reject_bad_dates() {
+        // python3: date(2026,11,8).toordinal() - date(1970,1,1).toordinal() == 20765
+        assert_eq!(day_number("2026-11-08"), Some(20765));
+        assert_eq!(day_string(20765 - 3), "2026-11-05");
+        assert_eq!(day_number("2026-02-30"), None);
+        assert_eq!(day_number("2026-2-3"), None);
+        assert_eq!(day_number("20261108"), None);
     }
 }

@@ -5,10 +5,16 @@
 
 pub mod clock;
 pub mod config;
+pub mod human;
 pub mod ids;
 pub mod pyjson;
 pub mod pystr;
+pub mod redact;
+pub mod retain;
 pub mod runner;
+pub mod scopes;
+pub mod signature;
+pub mod source;
 pub mod store;
 
 /// The crate version, shown by `sutdol --version`.

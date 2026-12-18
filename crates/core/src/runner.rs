@@ -13,7 +13,7 @@ pub fn runner_ok(want: &str) -> bool {
 }
 
 /// `scutil --get LocalHostName`, else the short hostname.
-fn local_host_name() -> String {
+pub(crate) fn local_host_name() -> String {
     let scutil = Command::new("/usr/sbin/scutil")
         .args(["--get", "LocalHostName"])
         .output();

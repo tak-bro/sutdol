@@ -41,6 +41,24 @@ fn parse_flags(cmd: &str, args: &[String]) -> Result<Flags, String> {
     Ok(flags)
 }
 
+fn flags_of(args: &[String]) -> Flags {
+    parse_flags("retain", args).expect("flags were validated")
+}
+
+/// learn.py `cmd_retain`: errors exit 1 like Python's traceback.
+fn retain(flags: &Flags) -> ExitCode {
+    let cfg = sutdol_core::config::Config::from_env();
+    let source = sutdol_core::source::claude_code::ClaudeCode::new(&cfg.projects_dir);
+    let days = flags.days.unwrap_or(3);
+    match sutdol_core::retain::run(&cfg, &source, flags.today.as_deref(), days, flags.rebuild) {
+        Ok(_) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("sutdol: retain failed: {e}");
+            ExitCode::from(1)
+        }
+    }
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
@@ -56,6 +74,9 @@ fn main() -> ExitCode {
             if let Err(e) = parse_flags(cmd, &args[1..]) {
                 eprintln!("sutdol {cmd}: error: {e}\n{USAGE}");
                 return ExitCode::from(2);
+            }
+            if cmd == "retain" {
+                return retain(&flags_of(&args[1..]));
             }
             // Ported one slice at a time; the differential harness turns green per stage.
             eprintln!("sutdol: {cmd} not implemented");

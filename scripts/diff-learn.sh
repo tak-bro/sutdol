@@ -29,6 +29,11 @@ if [ "$STAGE" = all ]; then
   exit 0
 fi
 
+if [ "$STAGE" = real ]; then   # the fixture tree is not the last 3 real days: a green here would be a false AC-8
+  echo "diff-learn real: not wired yet (slice 08)"
+  exit 1
+fi
+
 [ -f "$LEARN_PY" ] || die "learn.py not found at $LEARN_PY (set AGENT_CONFIG)"
 HOST=$(/usr/sbin/scutil --get LocalHostName 2>/dev/null || hostname -s)
 if [ "$STAGE" != self-test ]; then
@@ -42,7 +47,9 @@ python3 "$HERE/diff-learn/fixture.py" "$T/projects" ${DIFF_LEARN_EMPTY:+empty}
 
 printf '%s\n' '{"facts": [{"event": "{event:0}", "scope": "bash:gh", "situation": "PR 상태 조회", "action": "gh pr view 12", "outcome": "PR 없음 에러", "lesson": "PR 번호는 gh pr list 로 먼저 확인한다", "quote": "Could not resolve to a PullRequest"}]}' >"$T/answer.json"
 printf '%s\n' '{"ops": [{"op": "create", "observation": "", "text": "PR 번호는 gh pr list 로 먼저 확인한다.", "kind": "lesson", "facts": ["{fact:0}"]}]}' >"$T/answer-ops.json"
-[ "$STAGE" = real ] && rm -f "$T/answer.json" "$T/answer-ops.json"   # failing model: events only
+# failing model: events only. retain stops before facts (slice 03), so learn.py must find no answer either; its
+# facts stay empty and `tried` stays 0 on both sides.
+case $STAGE in retain|real) rm -f "$T/answer.json" "$T/answer-ops.json" ;; esac
 
 # side_env <side> — env for one side (separate state dirs, same stub, pinned clock and runner).
 run_side() {
@@ -90,7 +97,7 @@ if [ "$STAGE" = recall ]; then
   for s in a b; do { echo "== recall.json"; cat "$T/$s/state/recall.json" 2>/dev/null || echo "(no recall.json)"; } >>"$T/$s.dump"; done
 fi
 # prompts the model saw, nonce-normalized
-if [ "$STAGE" != real ]; then
+if [ "$STAGE" != real ] && [ "$STAGE" != retain ]; then   # no model call on the compared path before slice 03
   for s in a b; do { echo "== prompts"; sed -E 's/[0-9a-f]{12}/<nonce>/g' "$T/$s/prompts.jsonl" 2>/dev/null; } >>"$T/$s.dump"; done
 fi
 
