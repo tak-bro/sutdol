@@ -1,6 +1,45 @@
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: sutdol [--version | --help]";
+const USAGE: &str = "usage: sutdol [--version | --help]\n       sutdol retain [--today YYYY-MM-DD] [--days N] [--rebuild]\n       sutdol consolidate | judge | status\n       sutdol run [--today YYYY-MM-DD] [--days N]";
+
+/// learn.py's flags (`--today`, `--days`, `--rebuild`), parsed like its argparse.
+#[derive(Debug, Default, PartialEq)]
+struct Flags {
+    today: Option<String>,
+    days: Option<i64>,
+    rebuild: bool,
+}
+
+fn parse_flags(cmd: &str, args: &[String]) -> Result<Flags, String> {
+    let takes_range = matches!(cmd, "retain" | "run");
+    let mut flags = Flags::default();
+    let mut it = args.iter();
+    while let Some(arg) = it.next() {
+        let (name, inline) = match arg.split_once('=') {
+            Some((n, v)) if arg.starts_with("--") => (n, Some(v.to_string())),
+            _ => (arg.as_str(), None),
+        };
+        let mut value = || {
+            inline
+                .clone()
+                .or_else(|| it.next().cloned())
+                .ok_or(format!("{name}: expected one argument"))
+        };
+        match name {
+            "--today" if takes_range => flags.today = Some(value()?),
+            "--days" if takes_range => {
+                let v = value()?;
+                flags.days = Some(
+                    v.parse()
+                        .map_err(|_| format!("--days: invalid int value: '{v}'"))?,
+                );
+            }
+            "--rebuild" if cmd == "retain" => flags.rebuild = true,
+            _ => return Err(format!("unrecognized arguments: {arg}")),
+        }
+    }
+    Ok(flags)
+}
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -13,9 +52,51 @@ fn main() -> ExitCode {
             println!("{USAGE}");
             ExitCode::SUCCESS
         }
+        Some(cmd @ ("retain" | "consolidate" | "judge" | "run" | "status")) => {
+            if let Err(e) = parse_flags(cmd, &args[1..]) {
+                eprintln!("sutdol {cmd}: error: {e}\n{USAGE}");
+                return ExitCode::from(2);
+            }
+            // Ported one slice at a time; the differential harness turns green per stage.
+            eprintln!("sutdol: {cmd} not implemented");
+            ExitCode::from(2)
+        }
         Some(other) => {
             eprintln!("sutdol: unknown argument: {other}\n{USAGE}");
             ExitCode::from(2)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn s(a: &[&str]) -> Vec<String> {
+        a.iter().map(|x| x.to_string()).collect()
+    }
+
+    #[test]
+    fn retain_flags() {
+        let f = parse_flags(
+            "retain",
+            &s(&["--today", "2026-11-08", "--days=5", "--rebuild"]),
+        )
+        .unwrap();
+        assert_eq!(
+            f,
+            Flags {
+                today: Some("2026-11-08".into()),
+                days: Some(5),
+                rebuild: true
+            }
+        );
+    }
+
+    #[test]
+    fn run_has_no_rebuild_and_judge_no_flags() {
+        assert!(parse_flags("run", &s(&["--rebuild"])).is_err());
+        assert!(parse_flags("judge", &s(&["--days", "1"])).is_err());
+        assert!(parse_flags("retain", &s(&["--days", "x"])).is_err());
     }
 }

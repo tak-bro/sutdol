@@ -8,6 +8,11 @@ edition = "2024"
 license = "UNLICENSED"
 publish = false
 
+[workspace.dependencies]
+rusqlite = { version = "0.32", features = ["bundled"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+sha1 = "0.10"
+
 [workspace.lints.rust]
 unsafe_code = "forbid"
 

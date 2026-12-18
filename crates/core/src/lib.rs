@@ -3,6 +3,14 @@
 //! M1 ports agent-config `claude/tools/learn.py` (retain -> consolidate -> judge) behind a transcript
 //! adapter, so later milestones can add other agents and layers without touching the judge.
 
+pub mod clock;
+pub mod config;
+pub mod ids;
+pub mod pyjson;
+pub mod pystr;
+pub mod runner;
+pub mod store;
+
 /// The crate version, shown by `sutdol --version`.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
