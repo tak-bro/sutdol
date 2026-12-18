@@ -47,10 +47,29 @@ fn flags_of(args: &[String]) -> Flags {
 
 type StepResult = Result<(), String>;
 
+/// The transcript sources `SUTDOL_SOURCES` lists, always in the order claude, codex, pi.
+fn composite_source(cfg: &sutdol_core::config::Config) -> sutdol_core::source::Composite {
+    use sutdol_core::source::{
+        Composite, TranscriptSource, claude_code::ClaudeCode, codex::Codex, pi::Pi,
+    };
+    let listed = |name: &str| cfg.sources.iter().any(|s| s == name);
+    let mut sources: Vec<Box<dyn TranscriptSource>> = Vec::new();
+    if listed("claude") {
+        sources.push(Box::new(ClaudeCode::new(&cfg.projects_dir)));
+    }
+    if listed("codex") {
+        sources.push(Box::new(Codex::new(&cfg.codex_dir)));
+    }
+    if listed("pi") {
+        sources.push(Box::new(Pi::new(&cfg.pi_dir)));
+    }
+    Composite::new(sources)
+}
+
 /// learn.py `cmd_retain`.
 fn retain_step(flags: &Flags) -> StepResult {
     let cfg = sutdol_core::config::Config::from_env();
-    let source = sutdol_core::source::claude_code::ClaudeCode::new(&cfg.projects_dir);
+    let source = composite_source(&cfg);
     let days = flags.days.unwrap_or(3);
     let model = sutdol_core::model::CliModel::new(&cfg);
     sutdol_core::retain::run(
