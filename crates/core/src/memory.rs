@@ -4,10 +4,16 @@
 //! `CLAUDE_PROJECTS_DIR`; anything unknown, ambiguous or reached through a symlink is refused, and nothing is
 //! written outside `<project dir>/memory`.
 
-use crate::act::{Obs, add_learned};
+use crate::act::{
+    Obs, add_learned, changed_paths, close_worktree, fetch_base, gh, git, is_protected,
+    open_worktree, run_ci, why,
+};
 use crate::config::Config;
+use crate::pystr::{self, strip};
 use crate::scopes::scope;
 use crate::source::claude_code::project_name;
+use rusqlite::Connection;
+use std::collections::HashSet;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -132,4 +138,146 @@ fn write_new(dir: &Path, target: &Path, body: &str) -> std::io::Result<()> {
         let _ = fs::remove_file(&tmp);
     }
     done
+}
+
+const GLOBAL_TARGET: &str = "claude/rules/learned.md";
+
+/// Opens a draft PR adding the observation to the protected global rules file -> (ok, detail = PR url). A human merges
+/// it: `gh pr merge` is never called. An open PR on the observation's branch is reused (no push, no second PR).
+pub(crate) fn propose_global(cfg: &Config, con: &Connection, obs: &Obs) -> (bool, String) {
+    propose(cfg, con, obs).map_or_else(|e| (false, e), |url| (true, url))
+}
+
+fn propose(cfg: &Config, con: &Connection, obs: &Obs) -> Result<String, String> {
+    let root = &cfg.improve_repo;
+    let rules = root.join("claude/rules");
+    if !rules.symlink_metadata().is_ok_and(|m| m.is_dir()) || !is_protected(root, GLOBAL_TARGET) {
+        return Err(format!(
+            "global rules target missing or not protected in {}",
+            root.display()
+        ));
+    }
+    fetch_base(cfg)?;
+    let name = format!("learn-memory-{}", obs.id);
+    let branch = format!("self-improve/{name}");
+    let list = [
+        "pr", "list", "--head", &branch, "--state", "open", "--json", "url", "-q", ".[].url",
+    ];
+    let r = gh(cfg, &list, root);
+    if r.code != 0 {
+        return Err(format!("pr list: {}", why(&r, 200)));
+    }
+    if let Some(url) = strip(&r.out).lines().next().filter(|u| !u.is_empty()) {
+        return Ok(url.to_string());
+    }
+    let (wt, branch) = open_worktree(cfg, &name).map_err(|e| format!("git: {e}"))?;
+    let result = draft_pr(cfg, con, obs, &wt, &branch);
+    close_worktree(cfg, &wt, &branch);
+    result
+}
+
+fn draft_pr(
+    cfg: &Config,
+    con: &Connection,
+    obs: &Obs,
+    wt: &Path,
+    branch: &str,
+) -> Result<String, String> {
+    let subject = format!("docs(learn): propose {} for {GLOBAL_TARGET}", obs.id);
+    let body = format!(
+        "learn: observation {} (scope {}) recurred less in treated sessions than in holdout ones.\n\n> {}\n\n{}\n\n\
+         {GLOBAL_TARGET} is a protected path: this draft PR needs a human merge. Only its '## Learned' section changes.",
+        obs.id,
+        obs.scope,
+        obs.text,
+        verdict_line(con, &obs.id)
+    );
+    if is_protected_worktree_missing(wt) {
+        return Err("claude/rules/ missing on the base".into());
+    }
+    let path = wt.join(GLOBAL_TARGET);
+    let shown = path.to_string_lossy();
+    let old = match fs::read_to_string(&path) {
+        Ok(s) => s,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(pystr::os_error(&e, &shown)),
+    };
+    if path
+        .symlink_metadata()
+        .is_ok_and(|m| m.file_type().is_symlink())
+    {
+        return Err(format!("{GLOBAL_TARGET} is a symlink"));
+    }
+    let Some((offset, block)) = add_learned(&old, &obs.text, &obs.id) else {
+        return Err(format!("already in {GLOBAL_TARGET} on the base"));
+    };
+    let new = format!("{}{block}{}", &old[..offset], &old[offset..]);
+    fs::write(&path, new).map_err(|e| pystr::os_error(&e, &shown))?;
+    git(cfg, &["add", "--", GLOBAL_TARGET], Some(wt), true)?;
+    if changed_paths(cfg, wt)? != HashSet::from([GLOBAL_TARGET.to_string()]) {
+        return Err(format!("diff is not exactly {GLOBAL_TARGET}"));
+    }
+    git(
+        cfg,
+        &["commit", "-q", "-m", &subject, "-m", &body],
+        Some(wt),
+        true,
+    )?;
+    let (status, line) = run_ci(cfg, wt);
+    if status != "ok" {
+        return Err(format!("{status}: {line}"));
+    }
+    let delete = || {
+        git(
+            cfg,
+            &["push", "-q", "origin", "--delete", branch],
+            Some(wt),
+            false,
+        )
+    };
+    // a leftover remote branch of an earlier crashed run (no open PR): replace it
+    delete()?;
+    git(cfg, &["push", "-q", "origin", branch], Some(wt), true)?;
+    let to = cfg
+        .improve_base
+        .split_once('/')
+        .map_or(cfg.improve_base.as_str(), |(_, b)| b);
+    let create = [
+        "pr", "create", "--draft", "--base", to, "--head", branch, "--title", &subject, "--body",
+        &body,
+    ];
+    let r = gh(cfg, &create, wt);
+    let url = strip(&r.out).rsplit('\n').next().unwrap_or("").to_string();
+    if r.code != 0 || !url.starts_with("https://github.com/") {
+        let _ = delete();
+        return Err(format!("pr create: {}", why(&r, 200)));
+    }
+    Ok(url)
+}
+
+fn is_protected_worktree_missing(wt: &Path) -> bool {
+    !wt.join("claude/rules")
+        .symlink_metadata()
+        .is_ok_and(|m| m.is_dir())
+}
+
+/// The latest holdout verdict of the observation as one body line.
+fn verdict_line(con: &Connection, obs_id: &str) -> String {
+    let row = con.query_row(
+        "SELECT n_t, k_t, n_h, k_h, p_win, p_loss, verdict FROM verdicts WHERE obs = ? ORDER BY rowid DESC LIMIT 1",
+        [obs_id],
+        |r| {
+            Ok(format!(
+                "Latest holdout verdict: {} (treated {}/{}, holdout {}/{}, p_win {}, p_loss {}).",
+                r.get::<_, Option<String>>(6)?.unwrap_or_default(),
+                r.get::<_, Option<i64>>(1)?.unwrap_or(0),
+                r.get::<_, Option<i64>>(0)?.unwrap_or(0),
+                r.get::<_, Option<i64>>(3)?.unwrap_or(0),
+                r.get::<_, Option<i64>>(2)?.unwrap_or(0),
+                r.get::<_, Option<f64>>(4)?.map_or("-".into(), |p| format!("{p:.3}")),
+                r.get::<_, Option<f64>>(5)?.map_or("-".into(), |p| format!("{p:.3}")),
+            ))
+        },
+    );
+    row.unwrap_or_else(|_| "No holdout verdict row recorded.".into())
 }

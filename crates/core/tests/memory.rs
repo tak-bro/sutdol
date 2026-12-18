@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::fs;
 use std::os::unix::fs::symlink;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use sutdol_core::act::act_all;
 use sutdol_core::config::Config;
@@ -324,4 +324,231 @@ fn refuse_when_memory_is_off() {
     assert_eq!(fx.status(ID), "winner");
     assert!(fx.failed(ID).is_empty(), "off must not even try");
     assert!(!dir.join("memory").exists());
+}
+
+// ---- slice 02: global lessons -> a draft PR on claude/rules/learned.md ----
+
+use std::process::Command;
+
+fn sh(dir: &Path, args: &[&str]) {
+    let o = Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(
+        o.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+}
+
+const URL: &str = "https://github.com/o/r/pull/1";
+
+struct Gx {
+    fx: Fx,
+    repo: PathBuf,
+    bare: PathBuf,
+    log: PathBuf,
+}
+
+impl Gx {
+    /// A bare origin plus a clone whose main has claude/rules/ and (when `protected`) a team-protected listing it.
+    fn new(rules: bool, protected: bool) -> Gx {
+        let fx = Fx::new();
+        let bare = fx.t.0.join("bare.git");
+        let repo = fx.t.0.join("repo");
+        sh(
+            &fx.t.0,
+            &["init", "-q", "--bare", "-b", "main", bare.to_str().unwrap()],
+        );
+        fs::create_dir_all(&repo).unwrap();
+        sh(&repo, &["init", "-q", "-b", "main"]);
+        sh(&repo, &["config", "user.name", "t"]);
+        sh(&repo, &["config", "user.email", "t@example.com"]);
+        sh(&repo, &["config", "commit.gpgsign", "false"]);
+        fs::write(repo.join("README.md"), "x\n").unwrap();
+        if rules {
+            fs::create_dir_all(repo.join("claude/rules")).unwrap();
+            fs::write(repo.join("claude/rules/keep.md"), "# keep\n").unwrap();
+        }
+        if protected {
+            fs::create_dir_all(repo.join(".claude")).unwrap();
+            fs::write(repo.join(".claude/team-protected"), "claude/rules/\n").unwrap();
+        }
+        sh(&repo, &["add", "-A"]);
+        sh(&repo, &["commit", "-q", "-m", "init"]);
+        sh(&repo, &["remote", "add", "origin", bare.to_str().unwrap()]);
+        sh(&repo, &["push", "-q", "origin", "main"]);
+        let log = fx.t.0.join("gh.log");
+        fx.seed("obs-g-1", "bash:gh", "lesson", "winner");
+        Gx {
+            fx,
+            repo,
+            bare,
+            log,
+        }
+    }
+
+    /// gh stub: logs argv; `pr list` answers $LIST, `pr create` fails when $CREATE_FAIL else prints the url.
+    fn stub(&self, list: &str, create_fail: bool) -> PathBuf {
+        let p = self.fx.t.0.join("gh.sh");
+        let body = format!(
+            "#!/bin/sh\necho \"$*\" >>'{}'\ncase \"$1 $2\" in\n  'pr list') echo '{list}' | sed '/^$/d' ;;\n  'pr create') {} ;;\nesac\nexit 0\n",
+            self.log.display(),
+            if create_fail {
+                "echo boom >&2; exit 1".to_string()
+            } else {
+                format!("echo '{URL}'")
+            }
+        );
+        fs::write(&p, body).unwrap();
+        let mut perm = fs::metadata(&p).unwrap().permissions();
+        std::os::unix::fs::PermissionsExt::set_mode(&mut perm, 0o755);
+        fs::set_permissions(&p, perm).unwrap();
+        p
+    }
+
+    fn run(&self, memory: &str, gh: &Path) -> Vec<String> {
+        let mut c = self.fx.cfg(memory);
+        c.improve_repo = self.repo.clone();
+        c.gh_cmd = gh.to_string_lossy().into_owned();
+        let con = connect(&self.fx.state).unwrap();
+        act_all(&c, &con).unwrap()
+    }
+
+    fn gh_log(&self) -> String {
+        fs::read_to_string(&self.log).unwrap_or_default()
+    }
+
+    fn remote_branches(&self) -> String {
+        let o = Command::new("git")
+            .args(["branch", "--list"])
+            .current_dir(&self.bare)
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&o.stdout).into_owned()
+    }
+}
+
+#[test]
+fn global_winner_opens_a_draft_pr_and_is_proposed() {
+    let g = Gx::new(true, true);
+    let stub = g.stub("", false);
+    let decided = g.run("1", &stub);
+    assert!(
+        decided.iter().any(|d| d.starts_with("proposed obs-g-1 ")),
+        "{decided:?}"
+    );
+    assert_eq!(g.fx.status("obs-g-1"), "proposed");
+    let con = connect(&g.fx.state).unwrap();
+    let n: i64 = con
+        .query_row(
+            "SELECT COUNT(*) FROM history WHERE obs = 'obs-g-1' AND status = 'proposed' AND reason = ?",
+            [format!("proposed {URL}")],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(n, 1);
+    let log = g.gh_log();
+    let create = log
+        .lines()
+        .find(|l| l.starts_with("pr create"))
+        .expect("pr create");
+    assert!(create.contains("--draft"), "{create}");
+    assert!(!log.contains("pr merge"), "{log}");
+    let branch = g.remote_branches();
+    assert!(
+        branch.contains("self-improve/learn-memory-obs-g-1"),
+        "{branch}"
+    );
+    let o = Command::new("git")
+        .args([
+            "show",
+            "self-improve/learn-memory-obs-g-1:claude/rules/learned.md",
+        ])
+        .current_dir(&g.bare)
+        .output()
+        .unwrap();
+    let file = String::from_utf8_lossy(&o.stdout);
+    assert!(
+        file.lines()
+            .any(|l| l == format!("- {TEXT} <!-- obs:obs-g-1 -->")),
+        "{file}"
+    );
+    // main is untouched: a human merges
+    let o = Command::new("git")
+        .args(["show", "main:claude/rules/learned.md"])
+        .current_dir(&g.bare)
+        .output()
+        .unwrap();
+    assert!(!o.status.success());
+}
+
+#[test]
+fn global_rerun_with_an_open_pr_opens_no_second_one() {
+    let g = Gx::new(true, true);
+    let stub = g.stub(URL, false);
+    g.run("1", &stub);
+    assert_eq!(g.fx.status("obs-g-1"), "proposed");
+    let log = g.gh_log();
+    assert!(!log.contains("pr create"), "{log}");
+    assert!(!log.contains("pr merge"), "{log}");
+    assert!(
+        !g.remote_branches().contains("learn-memory"),
+        "no push when a PR is open"
+    );
+}
+
+#[test]
+fn global_repo_without_rules_dir_is_refused() {
+    let g = Gx::new(false, true);
+    let stub = g.stub("", false);
+    g.run("1", &stub);
+    assert_eq!(g.fx.status("obs-g-1"), "winner");
+    assert!(
+        g.fx.failed("obs-g-1")[0].contains("global rules target missing or not protected"),
+        "{:?}",
+        g.fx.failed("obs-g-1")
+    );
+    assert!(!g.gh_log().contains("pr create"));
+}
+
+#[test]
+fn global_unprotected_rules_dir_is_refused() {
+    let g = Gx::new(true, false);
+    let stub = g.stub("", false);
+    g.run("1", &stub);
+    assert_eq!(g.fx.status("obs-g-1"), "winner");
+    assert!(!g.fx.failed("obs-g-1").is_empty());
+    assert!(!g.gh_log().contains("pr create"));
+}
+
+#[test]
+fn global_pr_create_failure_is_promote_failed_and_cleans_the_branch() {
+    let g = Gx::new(true, true);
+    let stub = g.stub("", true);
+    g.run("1", &stub);
+    assert_eq!(g.fx.status("obs-g-1"), "winner");
+    assert!(
+        g.fx.failed("obs-g-1")[0].contains("pr create"),
+        "{:?}",
+        g.fx.failed("obs-g-1")
+    );
+    assert!(
+        !g.remote_branches().contains("learn-memory"),
+        "{}",
+        g.remote_branches()
+    );
+    assert!(!g.gh_log().contains("pr merge"));
+}
+
+#[test]
+fn global_off_switch_proposes_nothing() {
+    let g = Gx::new(true, true);
+    let stub = g.stub("", false);
+    g.run("0", &stub);
+    assert_eq!(g.fx.status("obs-g-1"), "winner");
+    assert!(g.gh_log().is_empty());
+    assert!(g.fx.failed("obs-g-1").is_empty());
 }

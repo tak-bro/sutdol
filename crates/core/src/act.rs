@@ -59,10 +59,10 @@ pub(crate) struct Obs {
 }
 
 /// A finished child: exit code (-1 when killed by a signal), stdout, stderr.
-struct Proc {
-    code: i32,
-    out: String,
-    err: String,
+pub(crate) struct Proc {
+    pub(crate) code: i32,
+    pub(crate) out: String,
+    pub(crate) err: String,
 }
 
 fn proc_run(argv: &[String], cwd: &Path, secs: u64) -> Result<Proc, String> {
@@ -74,7 +74,7 @@ fn proc_run(argv: &[String], cwd: &Path, secs: u64) -> Result<Proc, String> {
 }
 
 /// `(r.stderr or r.stdout).strip()[-n:]`.
-fn why(r: &Proc, n: usize) -> String {
+pub(crate) fn why(r: &Proc, n: usize) -> String {
     let text = if r.err.is_empty() { &r.out } else { &r.err };
     tail(strip(text), n).to_string()
 }
@@ -87,7 +87,12 @@ fn argv_of(prog: &str, args: &[&str]) -> Vec<String> {
 }
 
 /// SI.git: an error carries `git <cmd>: <last 300 chars of stderr>`.
-fn git(cfg: &Config, args: &[&str], cwd: Option<&Path>, check: bool) -> Result<Proc, String> {
+pub(crate) fn git(
+    cfg: &Config,
+    args: &[&str],
+    cwd: Option<&Path>,
+    check: bool,
+) -> Result<Proc, String> {
     let r = proc_run(
         &argv_of("git", args),
         cwd.unwrap_or(&cfg.improve_repo),
@@ -100,7 +105,7 @@ fn git(cfg: &Config, args: &[&str], cwd: Option<&Path>, check: bool) -> Result<P
 }
 
 /// SI.changed_paths: every path the worktree differs from HEAD in, ignored files too.
-fn changed_paths(cfg: &Config, wt: &Path) -> Result<HashSet<String>, String> {
+pub(crate) fn changed_paths(cfg: &Config, wt: &Path) -> Result<HashSet<String>, String> {
     let args = [
         "status",
         "--porcelain",
@@ -129,7 +134,7 @@ fn changed_paths(cfg: &Config, wt: &Path) -> Result<HashSet<String>, String> {
 }
 
 /// SI.gh: a missing or hung gh is a failed call (127), not a crash.
-fn gh(cfg: &Config, args: &[&str], cwd: &Path) -> Proc {
+pub(crate) fn gh(cfg: &Config, args: &[&str], cwd: &Path) -> Proc {
     proc_run(&argv_of(&cfg.gh_cmd, args), cwd, 300).unwrap_or_else(|e| Proc {
         code: 127,
         out: String::new(),
@@ -137,7 +142,7 @@ fn gh(cfg: &Config, args: &[&str], cwd: &Path) -> Proc {
     })
 }
 
-fn fetch_base(cfg: &Config) -> Result<(), String> {
+pub(crate) fn fetch_base(cfg: &Config) -> Result<(), String> {
     if let Some((remote, _)) = cfg.improve_base.split_once('/') {
         git(cfg, &["fetch", "-q", remote], None, true)?;
     }
@@ -145,7 +150,7 @@ fn fetch_base(cfg: &Config) -> Result<(), String> {
 }
 
 /// SI.open_worktree: branch `self-improve/<name>` in `<repo>-wt-self-improve/<name>`, leftovers removed first.
-fn open_worktree(cfg: &Config, name: &str) -> Result<(PathBuf, String), String> {
+pub(crate) fn open_worktree(cfg: &Config, name: &str) -> Result<(PathBuf, String), String> {
     let branch = format!("self-improve/{name}");
     let root = cfg.improve_repo.to_string_lossy();
     let wt = PathBuf::from(format!("{}-wt-self-improve", root.trim_end_matches('/'))).join(name);
@@ -167,7 +172,7 @@ fn open_worktree(cfg: &Config, name: &str) -> Result<(PathBuf, String), String> 
     Ok((wt, branch))
 }
 
-fn close_worktree(cfg: &Config, wt: &Path, branch: &str) {
+pub(crate) fn close_worktree(cfg: &Config, wt: &Path, branch: &str) {
     let dir = wt.to_string_lossy();
     let _ = git(cfg, &["worktree", "remove", "--force", &dir], None, false);
     let _ = git(cfg, &["branch", "-D", branch], None, false);
@@ -224,7 +229,7 @@ fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
 }
 
 /// SI.run_ci -> (status, line): `ok`, `ci-red` or `ci-env` (the runner, not the change, is broken).
-fn run_ci(cfg: &Config, wt: &Path) -> (&'static str, String) {
+pub(crate) fn run_ci(cfg: &Config, wt: &Path) -> (&'static str, String) {
     let argv = match &cfg.ci_cmd {
         Some(cmd) => argv_of("/bin/sh", &["-c", cmd]),
         None => argv_of("bash", &[".github/ci/run.sh", "all"]),
@@ -409,7 +414,7 @@ fn read_protected_list(root: &Path) -> Option<Vec<String>> {
 }
 
 /// learn.py `is_protected`: issue-graph's list, the checkout's `.claude/team-protected`, or a guard word in the path.
-fn is_protected(root: &Path, path: &str) -> bool {
+pub(crate) fn is_protected(root: &Path, path: &str) -> bool {
     match read_protected_list(root) {
         None => true,
         Some(extra) => protected(path, &extra) || found(&GUARD_WORDS, path),
@@ -585,7 +590,11 @@ fn failures(con: &Connection, obs_id: &str) -> rusqlite::Result<i64> {
 fn act_on(cfg: &Config, con: &Connection, obs: &Obs) -> rusqlite::Result<Option<String>> {
     let (kind, name) = obs.scope.split_once(':').unwrap_or((&obs.scope, ""));
     let project = cfg.memory && kind == "project" && obs.kind == "lesson" && obs.status == "winner";
-    let target = if project {
+    let global = cfg.memory
+        && matches!(kind, "tool" | "bash" | "hook")
+        && obs.kind == "lesson"
+        && obs.status == "winner";
+    let target = if project || global {
         None
     } else if kind == "skill" && obs.kind == "lesson" && obs.status == "winner" {
         match skill_target(cfg, name) {
@@ -606,8 +615,16 @@ fn act_on(cfg: &Config, con: &Connection, obs: &Obs) -> rusqlite::Result<Option<
     let (ok, detail) = match &target {
         Some(t) => promote_skill(cfg, obs, t),
         None if project => crate::memory::land_project(cfg, obs),
+        None if global => crate::memory::propose_global(cfg, con, obs),
         None => route_issue(cfg, con, obs)?,
     };
+    if ok && global {
+        // proposed and its PR url in one transaction: a crash never leaves a proposed row without its url
+        let tx = con.unchecked_transaction()?;
+        set_status(&tx, &obs.id, "proposed", &format!("proposed {detail}"))?;
+        tx.commit()?;
+        return Ok(Some(format!("proposed {} {detail}", obs.id)));
+    }
     if ok {
         set_status(con, &obs.id, "promoted", &format!("promoted {detail}"))?;
         return Ok(Some(format!("promoted {} {detail}", obs.id)));
