@@ -307,3 +307,132 @@ fn codex_truncated_last_line_keeps_the_other_events() {
     );
     assert_eq!(ev.len(), 1);
 }
+
+#[test]
+fn codex_user_message_not_doubled() {
+    let old = row(
+        "event_msg",
+        serde_json::json!({"type": "user_message", "message": "아니 그거 말고 main 브랜치로"}),
+    );
+    let ev = codex_events(
+        &[
+            meta(),
+            message("AgentMessage", "pushed to master"),
+            message("UserMessage", "아니 그거 말고 main 브랜치로"),
+            old,
+        ],
+        "",
+    );
+    assert_eq!(ev.len(), 1);
+    assert_eq!(ev[0].kind, "correction");
+}
+
+// --- pi: synthetic session files ---
+
+fn pi_row(n: u32, message: Value) -> String {
+    serde_json::json!({"type": "message", "id": format!("m{n}"), "parentId": null,
+        "timestamp": "2026-11-07T10:00:00Z", "message": message})
+    .to_string()
+}
+
+fn pi_header() -> String {
+    r#"{"type":"session","version":3,"id":"p1","timestamp":"2026-11-07T09:00:00Z","cwd":"/Users/x/workspace/alpha"}"#.to_string()
+}
+
+fn pi_call(n: u32, tool: &str, cmd: &str) -> String {
+    pi_row(
+        n,
+        serde_json::json!({"role": "assistant", "content": [
+            {"type": "thinking", "thinking": "hmm"},
+            {"type": "toolCall", "id": format!("t{n}"), "name": tool, "arguments": {"command": cmd}}]}),
+    )
+}
+
+fn pi_result(n: u32, is_error: bool) -> String {
+    pi_row(
+        n,
+        serde_json::json!({"role": "toolResult", "toolCallId": format!("t{}", n - 1), "toolName": "bash",
+            "content": [{"type": "text", "text": "gh: not found"}], "isError": is_error}),
+    )
+}
+
+fn pi_text(n: u32, role: &str, text: &str) -> String {
+    pi_row(
+        n,
+        serde_json::json!({"role": role, "content": [{"type": "text", "text": text}]}),
+    )
+}
+
+fn pi_events(lines: &[String]) -> Vec<retain::Event> {
+    let t = Tmp::new();
+    let file = t.path("pi/--Users-x-workspace-alpha--/2026-11-07T09-00-00_p1.jsonl");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(&file, lines.join("\n")).unwrap();
+    let (events, complete) = retain::walk_days(&Pi::new(t.path("pi")), &days()).unwrap();
+    assert!(complete);
+    events
+}
+
+#[test]
+fn pi_guarded_bash_error_is_an_error_event() {
+    let ev = pi_events(&[
+        pi_header(),
+        pi_call(1, "guarded_bash", "gh pr view 12"),
+        pi_result(2, true),
+    ]);
+    assert_eq!(ev.len(), 1);
+    let e = &ev[0];
+    assert_eq!((e.kind, e.project.as_str()), ("error", "alpha"));
+    for want in ["tool:Bash", "bash:gh", "project:alpha"] {
+        assert!(e.scopes.contains(want), "{} lacks {want}", e.scopes);
+    }
+    assert!(e.session.starts_with("pi-"));
+}
+
+#[test]
+fn pi_result_without_is_error_is_no_event() {
+    assert!(
+        pi_events(&[
+            pi_header(),
+            pi_call(1, "bash", "gh pr view 12"),
+            pi_result(2, false)
+        ])
+        .is_empty()
+    );
+}
+
+#[test]
+fn pi_system_message_is_not_a_correction() {
+    let ev = pi_events(&[
+        pi_header(),
+        pi_text(1, "assistant", "done"),
+        pi_text(2, "system", "아니 그거 말고 main 브랜치로"),
+    ]);
+    assert!(ev.is_empty());
+}
+
+#[test]
+fn pi_typed_correction_after_an_assistant_turn() {
+    let ev = pi_events(&[
+        pi_header(),
+        pi_text(1, "assistant", "pushed to master"),
+        pi_text(2, "user", "아니 그거 말고 main 브랜치로"),
+        "{broken".to_string(),
+    ]);
+    assert_eq!(ev.len(), 1);
+    assert_eq!((ev[0].kind, ev[0].human), ("correction", 1));
+}
+
+#[test]
+fn pi_project_scope_equals_the_claude_one() {
+    let t = Tmp::new();
+    let claude = claude_root(&t); // dir -Users-x-workspace-alpha
+    let (c, _) = retain::walk_days(&ClaudeCode::new(&claude), &days()).unwrap();
+    let p = pi_events(&[
+        pi_header(),
+        pi_call(1, "bash", "gh pr view 12"),
+        pi_result(2, true),
+    ]);
+    assert!(c[0].scopes.contains("project:alpha") && p[0].scopes.contains("project:alpha"));
+    assert_eq!(c[0].project, p[0].project);
+}

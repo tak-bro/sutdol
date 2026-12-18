@@ -15,7 +15,7 @@
    Rust 로 옮긴다. 트랜스크립트 읽기는 adapter trait 뒤에 둔다. 같은 입력으로 Python 과 Rust 결과를 비교하는 differential
    check 가 초록이면 learn.py 를 은퇴시킨다.
 2. **M2 — memory 층 (완료).** CLAUDE.md·MEMORY.md 수정 제안을 같은 holdout 과 가드로 판정한다. 착지는 아래 "memory 층 (M2)" 절.
-3. **M3 — 다중 에이전트.** Codex·pi 트랜스크립트 adapter 를 붙인다.
+3. **M3 — 다중 에이전트 (완료).** Codex·pi 트랜스크립트 adapter 를 붙인다. 착지는 아래 "에이전트 source (M3)" 절.
 
 ## learn loop
 
@@ -25,7 +25,8 @@ judge(holdout 판정·승격·이슈 라우팅) 순으로 돌고, 한 단계가 
 
 learn.py 와 같은 환경 변수를 읽는다: `LEARN_STATE_DIR`, `LEARN_MODEL`, `LEARN_HOLDOUT_PCT`, `LEARN_ISSUE_CMD`,
 `IMPROVE_MODEL_CMD`, `IMPROVE_NOW`, `IMPROVE_STATE_DIR`, `IMPROVE_REPO`, `IMPROVE_BASE`, `CLAUDE_PROJECTS_DIR`,
-`LANE_RUNNER`, `CI_CMD`, `GH_CMD`, `NOTIFY_CMD`.
+`LANE_RUNNER`, `CI_CMD`, `GH_CMD`, `NOTIFY_CMD`. sutdol 만 읽는 것: `SUTDOL_MEMORY`, `SUTDOL_SOURCES`, `CODEX_SESSIONS_DIR`,
+`CODEX_HOME`, `PI_CODING_AGENT_SESSION_DIR`(아래 두 절).
 
 같은 입력에서 learn.py 와 같은 결과를 내는지는 differential harness 가 본다(agent-config 의 learn.py 필요, `AGENT_CONFIG` 로 경로 지정):
 
@@ -65,6 +66,24 @@ holdout 으로 이긴 lesson 은 skill: 스코프일 때만 SKILL.md 로 착지�
   rename 한다 — 미리 심어 둔 심링크를 따라가지 않는다.
 - **`SUTDOL_MEMORY`** — 기본 켜짐. `0`(또는 `false`·`off`)이면 M1 동작 그대로다. differential harness 는 sutdol 쪽에 `0` 을 넘긴다.
   켜면 act·run 이 learn.py 와 일부러 다르다(project·tool·bash·hook lesson winner 를 착지시킨다).
+
+## 에이전트 source (M3)
+
+retain 은 Claude Code 말고 Codex CLI·pi 의 세션에서도 실패한 명령(error)과 사람이 친 교정(correction)을 이벤트로 거둔다. adapter 가
+원본 row 를 Claude Code 모양 row 로 번역할 뿐이라 retain·consolidate·judge 는 그대로다. 세션 id 는 `codex-<파일 이름>`·`pi-<파일 이름>`,
+프로젝트 이름은 세션 cwd 를 Claude Code 디렉터리 인코딩으로 바꿔 구하니 같은 레포의 Claude 세션과 같은 `project:` 스코프가 된다.
+
+- **`SUTDOL_SOURCES`** — 쉼표 목록(`claude`, `codex`, `pi`; 공백·대소문자 무시, 모르는 이름은 버린다). 비었거나 없으면 `claude,codex,pi`.
+  읽는 순서는 항상 claude, codex, pi 다.
+- **Codex** — `CODEX_SESSIONS_DIR`, 없으면 `$CODEX_HOME/sessions`, 없으면 `~/.codex/sessions` 아래 `YYYY/MM/DD/*.jsonl`. `event_msg` 의
+  `CommandExecution` 은 exit code 가 0 이 아니면 error, `UserMessage`(옛 파일은 `user_message`)는 사람이 친 턴이다. developer·주입된
+  `response_item` 메시지는 사람 턴이 아니다.
+- **pi** — `PI_CODING_AGENT_SESSION_DIR`, 없으면 `~/.pi/agent/sessions` 아래 `<cwd 인코딩>/*.jsonl`. `toolResult` 의 `isError` 는 error
+  (`bash`·`guarded_bash` 는 `Bash` 로 번역돼 `bash:<프로그램>` 스코프가 붙는다), `user` 메시지는 사람 턴이다. `system` 은 버린다.
+- 루트가 없으면 읽을 게 없는 것이다(완료로 센다). 파일이나 디렉터리를 못 읽으면 그 날은 열린 채로 남아 다음 run 에 다시 본다 —
+  Claude 날도 같이 열려 있다. 깨진 row 는 그 row 만 버린다.
+- 한계: Codex·pi 세션은 관찰을 낳지만 holdout arm 에는 들어가지 않는다 — recall 주입(노출 기록)이 거기에는 없다.
+- differential harness 는 sutdol 쪽을 `SUTDOL_SOURCES=claude` 로 돌린다(learn.py 는 Claude Code 만 읽는다).
 
 ## 개발
 

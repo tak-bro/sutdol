@@ -8,8 +8,7 @@
 //! `response_item` rows (developer prompts, injected context, duplicates) never become human turns. A malformed row
 //! is skipped. The session id is `codex-<file stem>`; the project comes from the first `session_meta` cwd.
 
-use super::{Scan, TranscriptSource, err, jsonl_files, os_message, read_sessions};
-use crate::source::claude_code::project_name;
+use super::{Scan, TranscriptSource, err, jsonl_files, os_message, project_of, read_sessions};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::io;
@@ -23,15 +22,6 @@ impl Codex {
     pub fn new(root: impl Into<PathBuf>) -> Codex {
         Codex { root: root.into() }
     }
-}
-
-/// Claude Code's directory encoding of a cwd (every char outside [A-Za-z0-9] -> '-'), then its project name.
-fn project_of(cwd: &str) -> String {
-    let encoded: String = cwd
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
-        .collect();
-    project_name(&encoded)
 }
 
 /// `[sh|bash|zsh (or a path ending in one), -lc|-c, cmd]` -> cmd; any other argv joined with spaces.
@@ -101,8 +91,17 @@ fn command_rows(ts: &str, item: &Value, out: &mut Vec<Value>) -> Option<()> {
 fn translate(raw: &str) -> (String, String) {
     let mut project: Option<String> = None;
     let mut rows: Vec<Value> = Vec::new();
-    for (n, line) in raw.split('\n').enumerate() {
-        let Ok(row) = serde_json::from_str::<Value>(line) else {
+    // Newer files carry a typed turn as an item_completed UserMessage; a file that has any ignores the old
+    // `user_message` rows, or the same turn would count twice and trip the repeat correction rule.
+    let parsed: Vec<Option<Value>> = raw
+        .split('\n')
+        .map(|l| serde_json::from_str(l).ok())
+        .collect();
+    let items_have_user = parsed.iter().flatten().any(|r| {
+        r["payload"]["item"]["type"] == "UserMessage" && r["payload"]["type"] == "item_completed"
+    });
+    for (n, row) in parsed.into_iter().enumerate() {
+        let Some(row) = row else {
             continue;
         };
         let (Some(ts), Some(payload)) = (
@@ -138,7 +137,7 @@ fn translate(raw: &str) -> (String, String) {
                         }
                         _ => {}
                     }
-                } else if kind == Some("user_message") {
+                } else if kind == Some("user_message") && !items_have_user {
                     rows.extend(message_text(payload).map(|t| human_row(ts, uuid, t)));
                 } else if kind == Some("agent_message") {
                     rows.extend(message_text(payload).map(|t| agent_row(ts, uuid, t)));

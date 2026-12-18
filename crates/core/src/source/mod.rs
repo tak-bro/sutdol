@@ -74,6 +74,16 @@ impl TranscriptSource for Composite {
     }
 }
 
+/// Claude Code's directory encoding of a cwd (every char outside [A-Za-z0-9] -> '-'), then its project name: a
+/// session of another agent in the same repo gets the same `project:` scope.
+pub(crate) fn project_of(cwd: &str) -> String {
+    let encoded: String = cwd
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    claude_code::project_name(&encoded)
+}
+
 pub(crate) fn err(msg: &str) {
     eprintln!("self-improve: {msg}");
 }

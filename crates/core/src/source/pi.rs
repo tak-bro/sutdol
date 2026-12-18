@@ -1,7 +1,10 @@
-//! pi keeps one `<sessions>/<encoded cwd>/*.jsonl` per session. The walk lives here; row translation is an identity
-//! stub that yields no rows until the pi slice fills it.
+//! pi keeps one `<sessions>/<encoded cwd>/<ISO>_<id>.jsonl` per session: a `session` header row (with the cwd), then
+//! `message` rows. Translated into the Claude Code shape retain reads: user -> a human row, assistant -> text and
+//! tool_use blocks (thinking dropped), toolResult -> a tool_result with `isError`, system dropped. The session id
+//! is `pi-<file stem>`.
 
-use super::{Scan, TranscriptSource, err, jsonl_files, os_message, read_sessions};
+use super::{Scan, TranscriptSource, err, jsonl_files, os_message, project_of, read_sessions};
+use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::fs;
 use std::io;
@@ -17,9 +20,103 @@ impl Pi {
     }
 }
 
-/// Raw pi rows -> Claude Code shaped rows. Stub: no rows yet.
-fn translate(_raw: &str) -> (String, String) {
-    (String::new(), String::new())
+/// pi tool name and arguments -> the Claude Code tool name and input retain reads.
+fn tool_use(call: &Value) -> Option<Value> {
+    let id = call.get("id").and_then(Value::as_str)?;
+    let name = call.get("name").and_then(Value::as_str)?;
+    let args = call.get("arguments").filter(|a| a.is_object());
+    let (name, input) = match name {
+        "bash" | "guarded_bash" => (
+            "Bash",
+            json!({"command": args.and_then(|a| a.get("command")).cloned().unwrap_or(Value::Null)}),
+        ),
+        "edit" => ("Edit", args.cloned().unwrap_or_else(|| json!({}))),
+        "read" => ("Read", args.cloned().unwrap_or_else(|| json!({}))),
+        "write" => ("Write", args.cloned().unwrap_or_else(|| json!({}))),
+        "subagent" => ("Agent", args.cloned().unwrap_or_else(|| json!({}))),
+        other => (other, args.cloned().unwrap_or_else(|| json!({}))),
+    };
+    Some(json!({"type": "tool_use", "id": id, "name": name, "input": input}))
+}
+
+/// The text blocks of a content array joined by newlines (a plain string is itself).
+fn joined_text(content: Option<&Value>) -> String {
+    match content {
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Array(blocks)) => blocks
+            .iter()
+            .filter(|b| b.get("type").and_then(Value::as_str) == Some("text"))
+            .filter_map(|b| b.get("text").and_then(Value::as_str))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => String::new(),
+    }
+}
+
+fn message_row(ts: &str, uuid: &str, m: &Value) -> Option<Value> {
+    match m.get("role").and_then(Value::as_str)? {
+        "user" => Some(
+            json!({"type": "user", "timestamp": ts, "uuid": uuid, "origin": {"kind": "human"},
+            "message": {"content": joined_text(m.get("content"))}}),
+        ),
+        "assistant" => {
+            let blocks: Vec<Value> = m
+                .get("content")
+                .and_then(Value::as_array)?
+                .iter()
+                .filter_map(|b| match b.get("type").and_then(Value::as_str) {
+                    Some("text") => Some(json!({"type": "text", "text": b.get("text")?.as_str()?})),
+                    Some("toolCall") => tool_use(b),
+                    _ => None, // thinking and unknown blocks are dropped
+                })
+                .collect();
+            Some(
+                json!({"type": "assistant", "timestamp": ts, "uuid": uuid, "message": {"content": blocks}}),
+            )
+        }
+        "toolResult" => Some(
+            json!({"type": "user", "timestamp": ts, "uuid": uuid, "message": {"content": [
+            {"type": "tool_result", "tool_use_id": m.get("toolCallId")?.as_str()?,
+             "is_error": m.get("isError").and_then(Value::as_bool).unwrap_or(false),
+             "content": joined_text(m.get("content"))}]}}),
+        ),
+        _ => None, // system and anything else
+    }
+}
+
+/// Raw pi session text -> (project from the header cwd, Claude Code shaped rows one per line). A malformed row is
+/// skipped.
+fn translate(raw: &str) -> (String, String) {
+    let mut project: Option<String> = None;
+    let mut text = String::new();
+    for line in raw.split('\n') {
+        let Ok(row) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        match row.get("type").and_then(Value::as_str) {
+            Some("session") => {
+                if project.is_none()
+                    && let Some(cwd) = row.get("cwd").and_then(Value::as_str)
+                {
+                    project = Some(project_of(cwd));
+                }
+            }
+            Some("message") => {
+                let (Some(ts), Some(id), Some(m)) = (
+                    row.get("timestamp").and_then(Value::as_str),
+                    row.get("id").and_then(Value::as_str),
+                    row.get("message"),
+                ) else {
+                    continue;
+                };
+                if let Some(r) = message_row(ts, id, m) {
+                    text.push_str(&format!("{r}\n"));
+                }
+            }
+            _ => {}
+        }
+    }
+    (project.unwrap_or_default(), text)
 }
 
 impl TranscriptSource for Pi {
