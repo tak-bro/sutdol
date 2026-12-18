@@ -9,13 +9,116 @@
 - **같은 에이전트에게 자기 작업을 채점시키지 않는다.** 교훈 문장은 모델이 쓰지만, 판정은 holdout A/B 통계가 한다.
 - **지표 하나로 채점하지 않는다.** 재발률이 줄어도 사람 교정이 늘면 막는다(교정 가드). 도구를 피하게만 만드는 교훈을 거른다.
 
+## 사용법
+
+### 1. 설치
+
+```bash
+cargo install --path crates/cli --locked   # ~/.cargo/bin/sutdol
+sutdol --version                           # sutdol 0.1.0
+```
+
+필요한 것:
+
+- **`claude` CLI** — 교훈 문장(사실 추출·관찰 정리)을 쓰는 모델. 기본 `claude -p`, 모델은 `LEARN_MODEL`(기본 `haiku`). 다른 명령은 `IMPROVE_MODEL_CMD`.
+- **agent-config 체크아웃** — 승격 PR 을 여는 레포. 기본 `~/workspace/tak-bro/agent-config`(`AGENT_CONFIG`·`IMPROVE_REPO` 로 바꾼다).
+- **`gh` 로그인** — skill 승격 PR(자동 머지)과 전역 규칙 draft PR 을 연다.
+- **learn-recall 훅** — agent-config `claude/hooks/learn-recall.py`. 세션마다 교훈을 holdout 으로 나눠 주입하고 노출을 기록한다. 이 훅이 없으면 판정할 노출이 없어 winner 가 나오지 않는다.
+
+### 2. 돌리기
+
+매일 12:00 agent-config 의 self-improve 레인(`claude/tools/self-improve.py run`)이 `sutdol run` 을 부른다. 손으로 돌릴 때:
+
+```bash
+sutdol run                       # retain → consolidate → judge 한 번 (최근 3일)
+sutdol run --today 2026-12-18    # 기준 날짜 지정
+sutdol status                    # 지금 상태 (읽기 전용)
+```
+
+| 명령 | 하는 일 |
+|---|---|
+| `sutdol run [--today D] [--days N]` | 세 단계를 순서대로. 한 단계가 실패해도 stderr 에 보고하고 다음 단계로 간다(종료 코드 0) |
+| `sutdol retain [--today D] [--days N] [--rebuild]` | 트랜스크립트 → 이벤트(실패한 도구 호출·사람이 친 교정)·사실. `--days` 기본 3. `--rebuild` 는 이미 끝난 날도 다시 읽는다 |
+| `sutdol consolidate` | 사실을 관찰(교훈)로 묶고 `recall.json` 을 쓴다 |
+| `sutdol judge` | holdout A/B 판정 → 이긴 교훈 착지 · 버그·설정 관찰은 이슈로 · `proposed` PR 상태 정리 |
+| `sutdol status` | 이벤트·사실·관찰 수와 판정 중인 교훈 상위 20개 |
+
+`status` 출력 모양:
+
+```text
+events: 7804 · facts: 310 (unconsolidated 3)
+observations: active 46 · candidate 99 · winner 0 · promoted 0 · retired 0
+  bash:gh [active, 11 sessions] <교훈 문장>
+```
+
+### 3. 교훈 하나의 일생
+
+1. **retain** — Claude Code·Codex·pi 세션에서 실패한 명령과 사람이 친 교정을 이벤트로 거둔다.
+2. **consolidate** — 모델이 같은 스코프(`skill:`·`tool:`·`bash:`·`hook:`·`project:`)의 사실을 교훈 한 줄로 정리한다. 근거 세션이 모자라면 `candidate`, 충분하면 `active` 가 되어 `recall.json` 에 실린다.
+3. **holdout** — learn-recall 훅이 세션마다 교훈을 주입(treat)하거나 빼고(holdout, 기본 30%) 노출을 기록한다.
+4. **judge** — 두 arm 의 재발률을 비교한다. 이기면 `winner`, 지면 `retired`. 재발이 줄어도 사람 교정이 늘면 `guard` 로 막는다. 같은 판정이 두 번 이어져야 확정된다.
+5. **착지** — winner 의 스코프가 착지 경로를 정한다:
+   - `skill:<name>` → 그 SKILL.md `## Learned` 에 PR, CI 초록이면 자동 머지 → `promoted`
+   - `project:<name>` → 그 프로젝트 `MEMORY.md` `## Learned` 에 바로 씀 → `promoted`
+   - `tool:`·`bash:`·`hook:` → agent-config `claude/rules/learned.md` draft PR(사람이 머지) → `proposed` → 머지되면 `promoted`, 닫으면 `declined`
+
+### 4. 상태 파일
+
+| 경로 | 내용 |
+|---|---|
+| `~/.claude/state/learn/learn.db` | 이벤트·사실·관찰·판정·이력(SQLite). `LEARN_STATE_DIR` 로 바꾼다 |
+| `~/.claude/state/learn/recall.json` | 훅이 읽는 스코프별 교훈 |
+| `~/.claude/state/learn/exposures.jsonl` | 훅이 쓰는 노출 기록(세션·교훈·arm) |
+| `~/.claude/state/self-improve/ci-logs/` | 승격 CI 가 실패했을 때의 로그 |
+
+### 5. 끄기·좁히기·되돌리기
+
+```bash
+SUTDOL_MEMORY=0 sutdol run        # memory 착지 끄기 (M1 동작: skill 승격만)
+SUTDOL_SOURCES=claude sutdol run  # Claude Code 세션만 읽기
+LEARN_HOLDOUT_PCT=50 sutdol run   # holdout 비율 (0~90, 기본 30)
+```
+
+- **MEMORY.md 에 들어간 줄** — `<!-- obs:<id> -->` 가 붙은 줄을 지운다. sutdol 은 같은 id 를 다시 쓰지 않는다(이미 `promoted`).
+- **전역 규칙 draft PR** — 원치 않으면 PR 을 닫는다. 다음 judge 가 `declined` 로 옮기고 더는 열지 않는다.
+- **SKILL.md `## Learned` 줄** — 그 줄을 지우는 커밋을 올린다(머지된 PR 의 revert).
+
+### 6. 문제 해결
+
+| 보이는 것 | 뜻 · 할 일 |
+|---|---|
+| `learn: no state at …` | 아직 한 번도 안 돌았다. `sutdol run` |
+| 레인 출력 `self-improve: learn failed: …` | 바이너리가 없거나 `sutdol run` 이 0 이 아닌 코드로 끝났다. `~/.cargo/bin/sutdol --version` 확인, 없으면 설치 |
+| `self-improve: unreadable …` | 트랜스크립트를 못 읽었다. 그 날은 완료로 표시되지 않고 다음 run 에 다시 읽는다 |
+| winner 가 계속 0 | 판정할 노출이 모자라다(한 arm 에 최소 15 세션). learn-recall 훅이 켜져 있는지, `exposures.jsonl` 이 쌓이는지 본다 |
+| 알림 "learn: promotion gave up" | 승격을 두 번 시도해 실패했다. 이력(`history` 표)의 `promote-failed` 사유를 본다 |
+
+### 7. 환경 변수
+
+| 변수 | 기본값 | 쓰임 |
+|---|---|---|
+| `LEARN_STATE_DIR` | `~/.claude/state/learn` | 상태 디렉터리 |
+| `LEARN_MODEL` | `haiku` | 교훈을 쓰는 모델 |
+| `LEARN_HOLDOUT_PCT` | `30` | holdout 비율 (0~90) |
+| `IMPROVE_MODEL_CMD` | `claude -p` | 모델 호출 명령 |
+| `AGENT_CONFIG` · `IMPROVE_REPO` | `~/workspace/tak-bro/agent-config` | 승격 PR 을 여는 레포 |
+| `IMPROVE_BASE` | `origin/main` | 승격 PR 의 base |
+| `CLAUDE_PROJECTS_DIR` | `~/.claude/projects` | Claude Code 트랜스크립트·프로젝트 메모리 |
+| `SUTDOL_SOURCES` | `claude,codex,pi` | 읽을 에이전트 |
+| `CODEX_SESSIONS_DIR` | `$CODEX_HOME/sessions` → `~/.codex/sessions` | Codex 세션 |
+| `PI_CODING_AGENT_SESSION_DIR` | `~/.pi/agent/sessions` | pi 세션 |
+| `SUTDOL_MEMORY` | 켜짐 | `0` 이면 memory 착지 끔 |
+| `LEARN_ISSUE_CMD` | agent-config `issue-graph.py` | 버그·설정 관찰을 이슈로 |
+| `CI_CMD` · `GH_CMD` · `NOTIFY_CMD` | `bash .github/ci/run.sh all` · `gh` · `hwip notify` | 승격 CI · GitHub · 알림 |
+| `LANE_RUNNER` | `louis-lemon` | 레인 호스트 이름 — 다른 호스트에서는 retain·consolidate·judge 가 아무것도 하지 않는다 |
+
 ## 로드맵
 
 1. **M1 — learn.py 동등 이전.** agent-config `claude/tools/learn.py`(retain → consolidate → judge, holdout 판정, 교정 가드)를
    Rust 로 옮긴다. 트랜스크립트 읽기는 adapter trait 뒤에 둔다. 같은 입력으로 Python 과 Rust 결과를 비교하는 differential
    check 가 초록이면 learn.py 를 은퇴시킨다.
 2. **M2 — memory 층 (완료).** CLAUDE.md·MEMORY.md 수정 제안을 같은 holdout 과 가드로 판정한다. 착지는 아래 "memory 층 (M2)" 절.
-3. **M3 — 다중 에이전트.** Codex·pi 트랜스크립트 adapter 를 붙인다.
+3. **M3 — 다중 에이전트 (완료).** Codex·pi 트랜스크립트 adapter 를 붙인다. 착지는 아래 "에이전트 source (M3)" 절.
 
 ## learn loop
 
@@ -25,7 +128,8 @@ judge(holdout 판정·승격·이슈 라우팅) 순으로 돌고, 한 단계가 
 
 learn.py 와 같은 환경 변수를 읽는다: `LEARN_STATE_DIR`, `LEARN_MODEL`, `LEARN_HOLDOUT_PCT`, `LEARN_ISSUE_CMD`,
 `IMPROVE_MODEL_CMD`, `IMPROVE_NOW`, `IMPROVE_STATE_DIR`, `IMPROVE_REPO`, `IMPROVE_BASE`, `CLAUDE_PROJECTS_DIR`,
-`LANE_RUNNER`, `CI_CMD`, `GH_CMD`, `NOTIFY_CMD`.
+`LANE_RUNNER`, `CI_CMD`, `GH_CMD`, `NOTIFY_CMD`. sutdol 만 읽는 것: `SUTDOL_MEMORY`, `SUTDOL_SOURCES`, `CODEX_SESSIONS_DIR`,
+`CODEX_HOME`, `PI_CODING_AGENT_SESSION_DIR`(아래 두 절).
 
 같은 입력에서 learn.py 와 같은 결과를 내는지는 differential harness 가 본다(agent-config 의 learn.py 필요, `AGENT_CONFIG` 로 경로 지정):
 
@@ -65,6 +169,25 @@ holdout 으로 이긴 lesson 은 skill: 스코프일 때만 SKILL.md 로 착지�
   rename 한다 — 미리 심어 둔 심링크를 따라가지 않는다.
 - **`SUTDOL_MEMORY`** — 기본 켜짐. `0`(또는 `false`·`off`)이면 M1 동작 그대로다. differential harness 는 sutdol 쪽에 `0` 을 넘긴다.
   켜면 act·run 이 learn.py 와 일부러 다르다(project·tool·bash·hook lesson winner 를 착지시킨다).
+
+## 에이전트 source (M3)
+
+retain 은 Claude Code 말고 Codex CLI·pi 의 세션에서도 실패한 명령(error)과 사람이 친 교정(correction)을 이벤트로 거둔다. adapter 가
+원본 row 를 Claude Code 모양 row 로 번역할 뿐이라 retain·consolidate·judge 는 그대로다. 세션 id 는 `codex-<파일 이름>`·`pi-<파일 이름>`,
+프로젝트 이름은 세션 cwd 를 Claude Code 디렉터리 인코딩으로 바꿔 구하니 같은 레포의 Claude 세션과 같은 `project:` 스코프가 된다.
+
+- **`SUTDOL_SOURCES`** — 쉼표 목록(`claude`, `codex`, `pi`; 공백·대소문자 무시, 모르는 이름은 버린다). 비었거나 없으면 `claude,codex,pi`.
+  읽는 순서는 항상 claude, codex, pi 다.
+- **Codex** — `CODEX_SESSIONS_DIR`, 없으면 `$CODEX_HOME/sessions`, 없으면 `~/.codex/sessions` 아래 `YYYY/MM/DD/*.jsonl`. `event_msg` 의
+  `CommandExecution` 은 exit code 가 0 이 아니면 error, `UserMessage`(옛 파일은 `user_message`)는 사람이 친 턴이다. developer·주입된
+  `response_item` 메시지는 사람 턴이 아니다.
+- **pi** — `PI_CODING_AGENT_SESSION_DIR`, 없으면 `~/.pi/agent/sessions` 아래 `<cwd 인코딩>/*.jsonl`. `toolResult` 의 `isError` 는 error
+  (`bash`·`guarded_bash` 는 `Bash` 로 번역돼 `bash:<프로그램>` 스코프가 붙는다), `user` 메시지는 사람 턴이다. `system` 은 버린다.
+- 루트가 없으면 읽을 게 없는 것이다(완료로 센다). 파일이나 디렉터리를 못 읽으면 그 날은 열린 채로 남아 다음 run 에 다시 본다 —
+  Claude 날도 같이 열려 있다. 깨진 row 는 그 row 만 버린다.
+- 헤드리스 `codex exec` 세션(`originator` 가 `codex_exec`)의 프롬프트는 사람 턴이 아니다(Claude 의 `sdk-cli` 와 같다). Codex·pi 파일은 64 MiB 를 넘으면 건너뛰고(stderr 한 줄) 그 날을 열어 두며, 심링크 `.jsonl` 은 읽지 않는다.
+- 한계: Codex·pi 세션은 관찰을 낳지만 holdout arm 에는 들어가지 않는다 — recall 주입(노출 기록)이 거기에는 없다.
+- differential harness 는 sutdol 쪽을 `SUTDOL_SOURCES=claude` 로 돌린다(learn.py 는 Claude Code 만 읽는다).
 
 ## 개발
 

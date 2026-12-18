@@ -36,6 +36,29 @@ pub struct Config {
     pub notify_cmd: Option<String>,
     /// SUTDOL_MEMORY: land non-skill lesson winners in memory files; on unless "0"/"false"/"off" (any case).
     pub memory: bool,
+    /// SUTDOL_SOURCES: which agents' transcripts retain reads (`claude`, `codex`, `pi`), in the order given.
+    pub sources: Vec<String>,
+    /// CODEX_SESSIONS_DIR, else `$CODEX_HOME/sessions`, else ~/.codex/sessions.
+    pub codex_dir: PathBuf,
+    /// PI_CODING_AGENT_SESSION_DIR, else ~/.pi/agent/sessions.
+    pub pi_dir: PathBuf,
+}
+
+pub const SOURCE_NAMES: [&str; 3] = ["claude", "codex", "pi"];
+
+/// A comma list, trimmed and lowercased; unknown names and repeats are dropped; empty -> every source.
+fn parse_sources(v: Option<String>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for name in v.unwrap_or_default().split(',') {
+        let name = name.trim().to_lowercase();
+        if SOURCE_NAMES.contains(&name.as_str()) && !out.contains(&name) {
+            out.push(name);
+        }
+    }
+    if out.is_empty() {
+        out = SOURCE_NAMES.map(String::from).to_vec();
+    }
+    out
 }
 
 pub const HOLDOUT_DEFAULT: i64 = 30;
@@ -109,6 +132,18 @@ impl Config {
                     "0" | "false" | "off"
                 )
             }),
+            sources: parse_sources(set("SUTDOL_SOURCES")),
+            codex_dir: set("CODEX_SESSIONS_DIR").map_or_else(
+                || {
+                    set("CODEX_HOME").map_or_else(
+                        || home.join(".codex/sessions"),
+                        |h| PathBuf::from(h).join("sessions"),
+                    )
+                },
+                PathBuf::from,
+            ),
+            pi_dir: set("PI_CODING_AGENT_SESSION_DIR")
+                .map_or_else(|| home.join(".pi/agent/sessions"), PathBuf::from),
         }
     }
 }
@@ -188,6 +223,41 @@ mod tests {
                 pct("1.5")
             ],
             [5, 10, 30, 30, 30, 90, 0, 30]
+        );
+    }
+
+    #[test]
+    fn sources_default_to_all_and_parse_leniently() {
+        let all = ["claude", "codex", "pi"].map(String::from).to_vec();
+        assert_eq!(cfg(&[]).sources, all);
+        assert_eq!(cfg(&[("SUTDOL_SOURCES", " , ")]).sources, all);
+        assert_eq!(cfg(&[("SUTDOL_SOURCES", "bogus")]).sources, all);
+        assert_eq!(cfg(&[("SUTDOL_SOURCES", "claude")]).sources, ["claude"]);
+        assert_eq!(
+            cfg(&[("SUTDOL_SOURCES", " Codex , bogus")]).sources,
+            ["codex"]
+        );
+        assert_eq!(
+            cfg(&[("SUTDOL_SOURCES", "pi,claude,pi")]).sources,
+            ["pi", "claude"]
+        );
+    }
+
+    #[test]
+    fn codex_and_pi_dirs_follow_their_env_then_defaults() {
+        let c = cfg(&[("HOME", "/h")]);
+        assert_eq!(c.codex_dir, PathBuf::from("/h/.codex/sessions"));
+        assert_eq!(c.pi_dir, PathBuf::from("/h/.pi/agent/sessions"));
+        let c = cfg(&[("HOME", "/h"), ("CODEX_HOME", "/ch")]);
+        assert_eq!(c.codex_dir, PathBuf::from("/ch/sessions"));
+        let c = cfg(&[
+            ("CODEX_HOME", "/ch"),
+            ("CODEX_SESSIONS_DIR", "/cs"),
+            ("PI_CODING_AGENT_SESSION_DIR", "/ps"),
+        ]);
+        assert_eq!(
+            (c.codex_dir, c.pi_dir),
+            (PathBuf::from("/cs"), PathBuf::from("/ps"))
         );
     }
 }
