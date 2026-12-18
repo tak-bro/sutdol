@@ -1,10 +1,12 @@
 //! Ports learn.py `call_context`, `SessionWalk`, `walk_days` (event side), `finished_days` and the events/days half of
-//! `cmd_retain`. Facts (`retain_facts`) arrive with the model in the next slice: `run` stops where Python would call it.
+//! `cmd_retain` (facts come from `facts::retain_facts`).
 
 use crate::clock::{day_number, day_string, utc_today};
 use crate::config::Config;
+use crate::facts::retain_facts;
 use crate::human::{HumanTurns, REJECTED, result_text};
 use crate::ids::short_id;
+use crate::model::Model;
 use crate::pyjson::{Style, dumps, py_str, truthy};
 use crate::pystr::{clip, compile, found, strip, sub_str};
 use crate::redact::scrub;
@@ -22,7 +24,6 @@ use std::sync::LazyLock;
 const TEXT_MAX: usize = 600; // an event's error text / correction as stored
 const CALL_MAX: usize = 300; // the call it answers
 const QUOTE_MAX: usize = 200;
-const FACTS_BUDGET: i64 = 80; // learn.py WINDOWS_MAX: events offered to the model per day
 /// Inputs never stored: file bodies, edits, scripts, prompts. Only the call's shape (path, pattern, skill) is.
 const BODY_KEYS: [&str; 8] = [
     "content",
@@ -308,13 +309,15 @@ pub fn finished_days(today: Option<&str>, n: i64) -> Result<Vec<String>, String>
 #[derive(Debug, PartialEq)]
 pub struct Report {
     pub added: usize,
+    pub kept: usize,
     pub days: Vec<String>,
 }
 
-/// `cmd_retain` up to the facts step. `Ok(None)` = this host is not the lane runner (nothing happens).
+/// `cmd_retain`. `Ok(None)` = this host is not the lane runner (nothing happens).
 pub fn run(
     cfg: &Config,
     source: &dyn TranscriptSource,
+    model: &dyn Model,
     today: Option<&str>,
     n: i64,
     rebuild: bool,
@@ -356,8 +359,7 @@ pub fn run(
         }
         tx.commit()?;
     }
-    // retain_facts (slice 03 adds the model call). Without a model it already finishes a day that has nothing to offer:
-    // no untried event, or the 80-event budget (offered) already spent.
+    let mut kept = 0;
     for d in &days {
         let row: Option<(i64, i64)> = con
             .query_row(
@@ -374,19 +376,17 @@ pub fn run(
         if !matches!(row, Some((done, 0)) if done != 0) {
             continue; // facts wait for a complete walk
         }
-        let count = |tried: i64| {
-            con.query_row(
-                "SELECT COUNT(*) FROM events WHERE day = ? AND tried = ?",
-                rusqlite::params![d, tried],
-                |r| r.get::<_, i64>(0),
-            )
-        };
-        if count(0)? == 0 || count(1)? >= FACTS_BUDGET {
+        let (n, ok) = retain_facts(&mut con, model, d)?;
+        kept += n;
+        if ok {
             con.execute("UPDATE days SET facts_done = 1 WHERE day = ?", [d])?;
         }
     }
-    println!("retain: events +{added}, facts +0 ({})", days.join(", "));
-    Ok(Some(Report { added, days }))
+    println!(
+        "retain: events +{added}, facts +{kept} ({})",
+        days.join(", ")
+    );
+    Ok(Some(Report { added, kept, days }))
 }
 
 #[cfg(test)]
@@ -497,6 +497,13 @@ mod tests {
         assert_eq!(c.context, "rtk gh pr view 12");
     }
 
+    struct NoModel;
+    impl Model for NoModel {
+        fn ask(&self, _: &str, _: &Value, _: &str) -> Result<Value, String> {
+            Err("no model".into())
+        }
+    }
+
     #[test]
     fn an_unlistable_root_ends_the_run_and_writes_no_day() {
         use std::os::unix::fs::PermissionsExt;
@@ -514,7 +521,7 @@ mod tests {
             _ => None,
         });
         let source = crate::source::claude_code::ClaudeCode::new(&root);
-        let res = run(&cfg, &source, Some("2026-11-08"), 3, false);
+        let res = run(&cfg, &source, &NoModel, Some("2026-11-08"), 3, false);
         std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
         assert!(res.is_err());
         let con = connect(&state).unwrap();

@@ -2,7 +2,7 @@
 """Shared stub model (ported from agent-config claude/tools/test-learn.py STUB). Both sides run it as IMPROVE_MODEL_CMD.
 
 Reads the prompt on stdin, logs it as one JSON line to STUB_LOG, answers the file in STUB_ANSWER (STUB_ANSWER_OPS for a
-consolidate prompt) with {event:N} / {obs:N} / {fact:N} replaced by the N-th id the prompt offered. No file -> exit 1.
+consolidate prompt) with {event:N} / {obs:N} / {fact:N} replaced by the N-th id the prompt offered. No file -> exit 1. STUB_NOANSWER=<calls> exits 1 without an answer; STUB_EXIT1=<calls> answers, then exits 1.
 """
 import json
 import os
@@ -11,13 +11,19 @@ import sys
 
 prompt = sys.stdin.read()
 log = os.environ.get("STUB_LOG")
+calls = 0   # calls before this one: STUB_EXIT1 / STUB_NOANSWER list call numbers (0-based, comma separated)
+if log and os.path.exists(log):
+    with open(log) as f:
+        calls = sum(1 for _ in f)
+no_answer = str(calls) in os.environ.get("STUB_NOANSWER", "").split(",")
+exit1 = str(calls) in os.environ.get("STUB_EXIT1", "").split(",")
 if log:
     with open(log, "a") as f:
         f.write(json.dumps(prompt) + "\n")
 path = os.environ.get("STUB_ANSWER")
 if "## New facts" in prompt and os.environ.get("STUB_ANSWER_OPS"):
     path = os.environ["STUB_ANSWER_OPS"]
-if not path or not os.path.exists(path):
+if no_answer or not path or not os.path.exists(path):
     sys.exit(1)
 ids = re.findall(r"^event: (\S+)$", prompt, re.M)
 obs = re.findall(r"^observation: (\S+)$", prompt, re.M)
@@ -27,3 +33,5 @@ text = re.sub(r"\{event:(\d+)\}", lambda m: ids[int(m.group(1))] if int(m.group(
 text = re.sub(r"\{obs:(\d+)\}", lambda m: obs[int(m.group(1))] if int(m.group(1)) < len(obs) else "none", text)
 text = re.sub(r"\{fact:(\d+)\}", lambda m: facts[int(m.group(1))] if int(m.group(1)) < len(facts) else "none", text)
 print(text)
+if exit1:   # a model that fails after answering: the answer is still read
+    sys.exit(1)

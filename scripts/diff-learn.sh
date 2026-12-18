@@ -45,11 +45,29 @@ trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/projects" "$T/repo"   # the model runs with IMPROVE_REPO as its cwd
 python3 "$HERE/diff-learn/fixture.py" "$T/projects" ${DIFF_LEARN_EMPTY:+empty}
 
-printf '%s\n' '{"facts": [{"event": "{event:0}", "scope": "bash:gh", "situation": "PR 상태 조회", "action": "gh pr view 12", "outcome": "PR 없음 에러", "lesson": "PR 번호는 gh pr list 로 먼저 확인한다", "quote": "Could not resolve to a PullRequest"}]}' >"$T/answer.json"
+cat >"$T/answer.json" <<'JSON'
+{"facts": [
+ {"event": "{event:0}", "scope": "bash:gh", "situation": "PR 상태 조회", "action": "gh pr view 12", "outcome": "PR 없음 에러", "lesson": "PR 번호는 gh pr list 로 먼저 확인한다", "quote": "Could not resolve to a PullRequest"},
+ {"event": "{event:0}", "scope": "bash:gh", "situation": "PR 상태 조회", "action": "gh pr view 12", "outcome": "PR 없음 에러", "lesson": "PR 번호는 gh pr list 로 먼저 확인한다", "quote": "Could not resolve to a PullRequest"},
+ {"event": "{event:1}", "scope": "bash:gh", "situation": "  PR\n조회  ", "action": "gh", "outcome": "err", "lesson": "  한 줄로\n정리한다 key sk-ant-api03-abcdefghijklmnop1234 ", "quote": "GraphQL: Could not  resolve"},
+ {"event": "{event:2}", "scope": "project:alpha", "situation": "s", "action": "a", "outcome": "o", "lesson": "인용이 원문에 없다", "quote": "this sentence was never in the event"},
+ {"event": "{event:3}", "scope": "bash:nowhere", "situation": "s", "action": "a", "outcome": "o", "lesson": "범위가 이 이벤트의 것이 아니다", "quote": "Could not resolve to a PullRequest"},
+ {"event": "ffffffffffffffff", "scope": "bash:gh", "situation": "s", "action": "a", "outcome": "o", "lesson": "배치에 없는 이벤트", "quote": "Could not resolve to a PullRequest"},
+ {"event": "72fbd5a3cfeaa2fe", "scope": "bash:x.py", "situation": "s", "action": "a", "outcome": "o", "lesson": "다른 배치의 이벤트는 그 배치에서만 받는다", "quote": "ValueError: bad"},
+ {"event": "{event:2}", "scope": "project:alpha", "situation": "s", "action": "a", "outcome": "o", "lesson": "짧은 인용은 버린다", "quote": "short"},
+ {"event": "{event:2}", "scope": "project:alpha", "situation": "s", "action": "a", "outcome": "o", "lesson": "   ", "quote": "Could not resolve to a PullRequest"},
+ "not an object"
+]}
+JSON
 printf '%s\n' '{"ops": [{"op": "create", "observation": "", "text": "PR 번호는 gh pr list 로 먼저 확인한다.", "kind": "lesson", "facts": ["{fact:0}"]}]}' >"$T/answer-ops.json"
-# failing model: events only. retain stops before facts (slice 03), so learn.py must find no answer either; its
-# facts stay empty and `tried` stays 0 on both sides.
+# failing model: events only. With no answer file the stub exits 1 on every call, so facts stay empty and `tried`
+# stays 0 on both sides.
 case $STAGE in retain|real) rm -f "$T/answer.json" "$T/answer-ops.json" ;; esac
+
+# facts stage: call 1 answers then exits 1 (kept); the last call of the run answers nothing (its day stays open).
+STUB_EXIT1_CALLS=
+STUB_NOANSWER_CALLS=
+if [ "$STAGE" = facts ]; then STUB_EXIT1_CALLS=1; STUB_NOANSWER_CALLS=3; fi
 
 # side_env <side> — env for one side (separate state dirs, same stub, pinned clock and runner).
 run_side() {
@@ -58,7 +76,7 @@ run_side() {
   mkdir -p "$d"
   env CLAUDE_PROJECTS_DIR="$T/projects" LEARN_STATE_DIR="$d/state" IMPROVE_STATE_DIR="$d/si-state" \
       AUTO_HARVEST_STATE_DIR="$d/ah-state" IMPROVE_MODEL_CMD="python3 $HERE/diff-learn/stub.py" \
-      STUB_ANSWER="$T/answer.json" STUB_ANSWER_OPS="$T/answer-ops.json" STUB_LOG="$d/prompts.jsonl" \
+      STUB_ANSWER="$T/answer.json" STUB_ANSWER_OPS="$T/answer-ops.json" STUB_LOG="$d/prompts.jsonl" STUB_EXIT1="$STUB_EXIT1_CALLS" STUB_NOANSWER="$STUB_NOANSWER_CALLS" \
       LANE_RUNNER="$HOST" IMPROVE_NOW="$NOW" LEARN_HOLDOUT_PCT=30 AGENT_CONFIG="$AGENT_CONFIG" \
       IMPROVE_REPO="$T/repo" "$@" >"$d/stdout.txt" 2>"$d/stderr.txt"
 }

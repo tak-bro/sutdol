@@ -50,7 +50,15 @@ fn retain(flags: &Flags) -> ExitCode {
     let cfg = sutdol_core::config::Config::from_env();
     let source = sutdol_core::source::claude_code::ClaudeCode::new(&cfg.projects_dir);
     let days = flags.days.unwrap_or(3);
-    match sutdol_core::retain::run(&cfg, &source, flags.today.as_deref(), days, flags.rebuild) {
+    let model = sutdol_core::model::CliModel::new(&cfg);
+    match sutdol_core::retain::run(
+        &cfg,
+        &source,
+        &model,
+        flags.today.as_deref(),
+        days,
+        flags.rebuild,
+    ) {
         Ok(_) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("sutdol: retain failed: {e}");

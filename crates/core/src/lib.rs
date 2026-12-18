@@ -5,8 +5,10 @@
 
 pub mod clock;
 pub mod config;
+pub mod facts;
 pub mod human;
 pub mod ids;
+pub mod model;
 pub mod pyjson;
 pub mod pystr;
 pub mod redact;
