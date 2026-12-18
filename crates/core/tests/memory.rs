@@ -771,3 +771,294 @@ fn project_status_counts_proposed_and_declined_only_when_present() {
         "{after}"
     );
 }
+
+#[test]
+fn review_global_base_lost_protection() {
+    let g = Gx::new(true, true);
+    fs::write(g.repo.join(".claude/team-protected"), "other/\n").unwrap();
+    sh(&g.repo, &["commit", "-am", "change protection"]);
+    sh(&g.repo, &["push", "origin", "main"]);
+    sh(
+        &g.repo,
+        &["restore", "--source=HEAD~1", ".claude/team-protected"],
+    );
+    g.run("1", &g.stub("", false));
+    assert!(!g.gh_log().contains("pr create"), "{}", g.gh_log());
+}
+
+#[test]
+fn review_global_parent_link() {
+    let g = Gx::new(false, true);
+    let outside = g.fx.t.dir("outside/rules");
+    symlink(outside.parent().unwrap(), g.repo.join("claude")).unwrap();
+    sh(&g.repo, &["add", "claude"]);
+    sh(&g.repo, &["commit", "-m", "link"]);
+    sh(&g.repo, &["push", "origin", "main"]);
+    g.run("1", &g.stub("", false));
+    assert!(!outside.join("learned.md").exists());
+}
+
+#[test]
+fn review_skill_fresh_link() {
+    let g = Gx::new(false, false);
+    let outside = g.fx.t.0.join("outside");
+    fs::write(&outside, "original").unwrap();
+    let file = g.fx.t.dir("repo/agent-skills/demo").join("SKILL.md");
+    symlink(&outside, &file).unwrap();
+    sh(&g.repo, &["add", "agent-skills"]);
+    sh(&g.repo, &["commit", "-m", "link"]);
+    sh(&g.repo, &["push", "origin", "main"]);
+    fs::remove_file(&file).unwrap();
+    fs::write(file, "local").unwrap();
+    g.fx.seed("obs-s", "skill:demo", "lesson", "winner");
+    g.run("0", &g.stub("", false));
+    assert_eq!(fs::read_to_string(outside).unwrap(), "original");
+}
+
+struct Rewrite;
+impl sutdol_core::model::Model for Rewrite {
+    fn ask(&self, _: &str, _: &serde_json::Value, _: &str) -> Result<serde_json::Value, String> {
+        Ok(
+            serde_json::json!({"ops":[{"op":"update","observation":ID,"text":"Run tests last","kind":"lesson","facts":["f"]}]}),
+        )
+    }
+}
+
+#[test]
+fn review_changed_lesson_needs_new_trial() {
+    let fx = Fx::new();
+    let mem = fx.pdir("-Users-x-workspace-alpha").join("memory/MEMORY.md");
+    let mut db = connect(&fx.state).unwrap();
+    db.execute_batch("INSERT INTO facts(id,scope) VALUES('f','project:alpha')")
+        .unwrap();
+    assert_eq!(
+        sutdol_core::consolidate::consolidate_scope(&mut db, &Rewrite, "project:alpha").unwrap(),
+        (1, true)
+    );
+    assert_eq!(fx.status(ID), "retired");
+    assert_eq!(db.query_row("SELECT count(*) FROM observations o JOIN evidence e ON o.id=e.obs WHERE o.id<>? AND o.status='candidate' AND e.fact='f'",[ID],|r|r.get::<_,i64>(0)).unwrap(),1);
+    fx.run("1");
+    assert!(
+        !fs::read_to_string(mem)
+            .unwrap_or_default()
+            .contains("Run tests last")
+    );
+}
+
+fn trial(status: &str) -> (Fx, rusqlite::Connection, Config) {
+    let fx = Fx::new();
+    let mut cfg = fx.cfg("1");
+    cfg.lane_runner = std::process::Command::new("/usr/sbin/scutil")
+        .args(["--get", "LocalHostName"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8(o.stdout).unwrap().trim().to_owned())
+        .unwrap_or_else(|| {
+            String::from_utf8(
+                std::process::Command::new("hostname")
+                    .output()
+                    .unwrap()
+                    .stdout,
+            )
+            .unwrap()
+            .split('.')
+            .next()
+            .unwrap()
+            .trim()
+            .to_owned()
+        });
+    let db = connect(&fx.state).unwrap();
+    db.execute("UPDATE observations SET status=?", [status])
+        .unwrap();
+    db.execute_batch("INSERT INTO days VALUES('2026-12-01',1,1);
+INSERT INTO events(id,sig,scopes) VALUES('seed','s','[]');
+INSERT INTO facts(id,event,session) VALUES('f','seed','seed');
+INSERT INTO evidence VALUES('obs-p-1','f');
+WITH RECURSIVE i(n) AS (VALUES(0) UNION ALL SELECT n+1 FROM i WHERE n<14)
+INSERT INTO events(id,session,ts,kind,sig,day) SELECT 'h'||n,'holdout'||n,'2026-12-01T12:00:01.000Z','error','s','2026-12-01' FROM i;").unwrap();
+    let mut lines = String::new();
+    for arm in ["treat", "holdout"] {
+        for i in 0..15 {
+            lines += &format!(
+                "{}\n",
+                serde_json::json!({"obs":ID,"session":format!("{arm}{i}"),"arm":arm,"ts":"2026-12-01T12:00:00Z","scope":"project:alpha"})
+            );
+        }
+    }
+    fs::write(fx.state.join("exposures.jsonl"), lines).unwrap();
+    (fx, db, cfg)
+}
+fn corrections(db: &rusqlite::Connection) {
+    db.execute_batch("WITH RECURSIVE i(n) AS (VALUES(0) UNION ALL SELECT n+1 FROM i WHERE n<14)
+INSERT INTO events(id,session,ts,kind,sig,day) SELECT 'c'||n,'treat'||n,'2026-12-01T12:00:02.000Z','correction','other','2026-12-01' FROM i;").unwrap();
+}
+fn verdict(db: &rusqlite::Connection, cfg: &Config) -> String {
+    sutdol_core::judge::run(cfg).unwrap().unwrap();
+    db.query_row(
+        "SELECT verdict FROM verdicts ORDER BY rowid DESC LIMIT 1",
+        [],
+        |r| r.get(0),
+    )
+    .unwrap()
+}
+
+#[test]
+fn review_guard_only_change() {
+    let (fx, db, cfg) = trial("active");
+    let path = fx.state.join("exposures.jsonl");
+    let rows = fs::read(&path).unwrap();
+    assert_eq!(verdict(&db, &cfg), "win");
+    fs::write(path, rows).unwrap();
+    corrections(&db);
+    assert_eq!(verdict(&db, &cfg), "guard");
+}
+
+#[test]
+fn review_guard_blocks_retry() {
+    let (fx, db, cfg) = trial("winner");
+    fx.pdir("-Users-x-workspace-alpha");
+    let path = fx.state.join("exposures.jsonl");
+    let rows = fs::read_to_string(&path).unwrap();
+    corrections(&db);
+    assert_eq!(verdict(&db, &cfg), "guard");
+    assert_ne!(fx.status(ID), "promoted");
+    // Equalize corrections without changing recurrence counts.
+    db.execute_batch("INSERT INTO events(id,session,ts,kind,sig,day)
+        SELECT 'other'||id,replace(session,'treat','holdout'),ts,kind,sig,day FROM events WHERE kind='correction'").unwrap();
+    fs::write(&path, &rows).unwrap();
+    assert_eq!(verdict(&db, &cfg), "win");
+    assert_eq!(fx.status(ID), "winner");
+    let extra = rows.lines().next().unwrap().replace("treat0", "treat15");
+    fs::write(
+        path,
+        format!(
+            "{rows}{extra}
+"
+        ),
+    )
+    .unwrap();
+    assert_eq!(verdict(&db, &cfg), "win");
+    assert_eq!(fx.status(ID), "promoted");
+}
+
+#[test]
+fn review_fractional_second() {
+    let (_fx, db, cfg) = trial("active");
+    db.execute_batch("UPDATE events SET ts='2026-12-01T12:00:00.999Z' WHERE kind='error'")
+        .unwrap();
+    assert_eq!(verdict(&db, &cfg), "win");
+}
+
+#[test]
+fn review_open_day() {
+    let (_fx, db, cfg) = trial("active");
+    db.execute_batch(
+        "UPDATE events SET ts='2026-12-02T00:00:00Z',day='2026-12-02' WHERE kind='error'",
+    )
+    .unwrap();
+    assert_eq!(verdict(&db, &cfg), "open");
+}
+
+#[test]
+fn review_recall_tmp_link() {
+    let fx = Fx::new();
+    let outside = fx.t.0.join("outside");
+    fs::write(&outside, "original").unwrap();
+    symlink(&outside, fx.state.join("recall.json.tmp")).unwrap();
+    let _ = sutdol_core::recall::write_recall(&connect(&fx.state).unwrap(), &fx.cfg("1"));
+    assert_eq!(fs::read_to_string(outside).unwrap(), "original");
+}
+
+#[test]
+fn review_rebuild_late_event() {
+    let (fx, db, cfg) = trial("active");
+    let path = fx.pdir("-Users-x-workspace-alpha").join("late.jsonl");
+    fs::write(path,r#"{"type":"assistant","timestamp":"2026-12-01T12:00:00Z","message":{"content":[{"type":"tool_use","name":"Bash","id":"foo","input":{"command":"gh"}}]}}
+{"type":"user","timestamp":"2026-12-01T12:00:01Z","message":{"content":[{"type":"tool_result","tool_use_id":"foo","is_error":true,"content":"gh: not found"}]}}"#).unwrap();
+    let source = sutdol_core::source::claude_code::ClaudeCode::new(&fx.projects);
+    let result = sutdol_core::retain::run(&cfg, &source, &Rewrite, Some("2026-12-02"), 1, true)
+        .unwrap()
+        .unwrap();
+    assert_eq!(result.added, 1);
+    assert_eq!(
+        db.query_row("SELECT tried FROM events WHERE session='late'", [], |r| r
+            .get::<_, i64>(
+            0
+        ))
+        .unwrap(),
+        1
+    );
+}
+
+#[test]
+fn threshold_and_repeat() {
+    let (fx, db, cfg) = trial("active");
+    let path = fx.state.join("exposures.jsonl");
+    let rows = fs::read_to_string(&path).unwrap();
+    fs::write(&path, rows.lines().take(29).collect::<Vec<_>>().join("\n")).unwrap();
+    sutdol_core::judge::run(&cfg).unwrap().unwrap();
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM verdicts", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    for _ in 0..2 {
+        fs::write(&path, &rows).unwrap();
+        assert_eq!(verdict(&db, &cfg), "win");
+        assert_eq!(fx.status(ID), "active");
+    }
+    fs::write(
+        path,
+        format!(
+            "{rows}{}\n",
+            rows.lines().next().unwrap().replace("treat0", "treat15")
+        ),
+    )
+    .unwrap();
+    assert_eq!(verdict(&db, &cfg), "win");
+    assert_eq!(fx.status(ID), "winner");
+}
+
+#[test]
+fn pooled_symmetry() {
+    use sutdol_core::judge::one_sided_p;
+    for n in [14, 15, 16, 31] {
+        for m in [15, 23] {
+            for a in 0..=n {
+                for b in 0..=m {
+                    let p = one_sided_p(a, n, b, m);
+                    if a + b == 0 || a + b == n + m {
+                        assert_eq!(p, 1.0);
+                    } else {
+                        assert!((p + one_sided_p(b, m, a, n) - 1.0).abs() < 1e-12);
+                        assert_eq!(p < 0.5, a * m < b * n);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn review_session_in_both_arms() {
+    let (fx, db, cfg) = trial("active");
+    let path = fx.state.join("exposures.jsonl");
+    let rows = fs::read_to_string(&path).unwrap();
+    db.execute_batch("INSERT INTO days VALUES('2026-12-10',1,1)")
+        .unwrap();
+    // Resumed after shown/ expiry with a higher holdout percentage.
+    let repeat = rows
+        .lines()
+        .next()
+        .unwrap()
+        .replace("2026-12-01", "2026-12-10")
+        .replace("\"treat\"", "\"holdout\"");
+    fs::write(path, format!("{rows}{repeat}\n")).unwrap();
+    verdict(&db, &cfg);
+    assert_eq!(
+        db.query_row("SELECT n_t+n_h FROM verdicts", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        30
+    );
+}

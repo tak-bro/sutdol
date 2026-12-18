@@ -25,7 +25,7 @@ const P_DECIDE: f64 = 0.1;
 pub struct Exposure {
     arm: String,
     ts: String,
-    obs: Option<String>,
+    pub(crate) obs: Option<String>,
     session: String,
 }
 
@@ -93,52 +93,55 @@ fn arm_counts(
         )?
         .query_map([obs_id], |r| r.get(0))?
         .collect::<Result<_, _>>()?;
-    // first exposure per (arm, session); the ts slice is by code point
-    let mut first: BTreeMap<(&str, &str), &str> = BTreeMap::new();
+    // The hook writes UTC seconds. Remove Z so a positive fractional suffix sorts later.
+    // Keep the first assignment even when shown/ expires and the percentage changes.
+    let mut first: BTreeMap<&str, (&str, &str)> = BTreeMap::new();
     for r in exposures {
         let day: String = r.ts.chars().take(10).collect();
         if r.obs.as_deref() == Some(obs_id) && retained.contains(&day) {
-            let ts = first
-                .entry((r.arm.as_str(), r.session.as_str()))
-                .or_insert(&r.ts);
-            if r.ts.as_str() < *ts {
-                *ts = &r.ts;
+            let ts = r.ts.trim_end_matches('Z');
+            let entry = first.entry(&r.session).or_insert((&r.arm, ts));
+            if ts < entry.1 {
+                *entry = (&r.arm, ts);
             }
         }
     }
     let (mut treat, mut holdout) = ([0; 3], [0; 3]);
-    let marks = vec!["?"; sigs.len()].join(",");
-    let recur =
-        format!("SELECT 1 FROM events WHERE session = ? AND ts > ? AND sig IN ({marks}) LIMIT 1");
-    for ((arm, session), ts) in first {
+    let mut events = con.prepare(
+        "SELECT e.ts,e.sig,e.kind FROM events e JOIN days d ON d.day=e.day
+        WHERE e.session=? AND d.events_done=1",
+    )?;
+    for (session, (arm, ts)) in first {
         let out = if arm == "treat" {
             &mut treat
         } else {
             &mut holdout
         };
         out[0] += 1;
-        if !sigs.is_empty() {
-            let mut args: Vec<&dyn rusqlite::ToSql> = vec![&session, &ts];
-            args.extend(sigs.iter().map(|s| s as &dyn rusqlite::ToSql));
-            if con
-                .query_row(&recur, args.as_slice(), |_| Ok(()))
-                .optional()?
-                .is_some()
-            {
-                out[1] += 1;
+        let mut rows = events.query([session])?;
+        let (mut recurred, mut corrected) = (false, false);
+        while let Some(row) = rows.next()? {
+            let Some(stamp) = row.get::<_, Option<String>>(0)? else {
+                continue;
+            };
+            let stamp = stamp.trim_end_matches('Z');
+            let stamp = if stamp.contains('.') {
+                stamp.trim_end_matches('0').trim_end_matches('.')
+            } else {
+                stamp
+            };
+            if stamp <= ts {
+                continue;
+            }
+            let sig = row.get::<_, Option<String>>(1)?;
+            recurred |= sig.is_some() && sigs.contains(&sig);
+            corrected |= row.get::<_, Option<String>>(2)?.as_deref() == Some("correction");
+            if recurred && corrected {
+                break;
             }
         }
-        if con
-            .query_row(
-                "SELECT 1 FROM events WHERE session = ? AND ts > ? AND kind = 'correction' LIMIT 1",
-                [session, ts],
-                |_| Ok(()),
-            )
-            .optional()?
-            .is_some()
-        {
-            out[2] += 1;
-        }
+        out[1] += i64::from(recurred);
+        out[2] += i64::from(corrected);
     }
     Ok((treat, holdout))
 }
@@ -198,10 +201,10 @@ pub fn run(cfg: &Config) -> Result<Option<Vec<String>>, Box<dyn std::error::Erro
                 },
             )
             .optional()?;
-        if prev
-            .as_ref()
-            .is_some_and(|p| p.counts == [Some(n_t), Some(k_t), Some(n_h), Some(k_h)])
-        {
+        if prev.as_ref().is_some_and(|p| {
+            p.verdict.as_deref() == Some(verdict)
+                && p.counts == [Some(n_t), Some(k_t), Some(n_h), Some(k_h)]
+        }) {
             continue; // no new data since the last test
         }
         con.execute(

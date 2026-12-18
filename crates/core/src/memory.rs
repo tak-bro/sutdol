@@ -146,7 +146,7 @@ fn land_with(cfg: &Config, obs: &Obs, before_rename: &dyn Fn(usize)) -> Result<S
         if lines > MAX_LINES {
             return Err(format!("memory index over {MAX_LINES} lines ({lines})"));
         }
-        let tmp = stage(memory, &new, mode).map_err(|e| format!("{shown}: {e}"))?;
+        let tmp = stage(memory, "MEMORY.md", &new, mode).map_err(|e| format!("{shown}: {e}"))?;
         before_rename(attempt);
         let now = read_memory(&file).map(|(c, _)| c);
         if now.as_ref() != Ok(&old) {
@@ -186,15 +186,17 @@ fn read_memory(file: &Path) -> Result<(Option<String>, Option<u32>), String> {
 
 /// Writes `body` to a fresh `create_new` file in `dir` (so a pre-planted link is never followed), created with the
 /// final mode from the start (the old file's, else 0600) so it is never readable more widely than its target.
-fn stage(dir: &Path, body: &str, mode: Option<u32>) -> std::io::Result<PathBuf> {
+pub(crate) fn stage(
+    dir: &Path,
+    name: &str,
+    body: &str,
+    mode: Option<u32>,
+) -> std::io::Result<PathBuf> {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
     let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let tmp = dir.join(format!(
-        ".MEMORY.md.{}.{nanos}.{seq}.tmp",
-        std::process::id()
-    ));
+    let tmp = dir.join(format!(".{name}.{}.{nanos}.{seq}.tmp", std::process::id()));
     let mode = mode.unwrap_or(0o600);
     let mut f = OpenOptions::new()
         .write(true)
@@ -223,8 +225,8 @@ pub(crate) fn propose_global(cfg: &Config, con: &Connection, obs: &Obs) -> (bool
 fn propose(cfg: &Config, con: &Connection, obs: &Obs) -> Result<String, String> {
     check_text(obs)?;
     let root = &cfg.improve_repo;
-    let rules = root.join("claude/rules");
-    if !rules.symlink_metadata().is_ok_and(|m| m.is_dir()) || !is_protected(root, GLOBAL_TARGET) {
+
+    if is_protected_worktree_missing(root) || !is_protected(root, GLOBAL_TARGET) {
         return Err(format!(
             "global rules target missing or not protected in {}",
             root.display()
@@ -265,8 +267,8 @@ fn draft_pr(
         fenced(&obs.text),
         verdict_line(con, &obs.id)
     );
-    if is_protected_worktree_missing(wt) {
-        return Err("claude/rules/ missing on the base".into());
+    if is_protected_worktree_missing(wt) || !is_protected(wt, GLOBAL_TARGET) {
+        return Err("claude/rules/ missing or unprotected on the base".into());
     }
     let path = wt.join(GLOBAL_TARGET);
     let shown = path.to_string_lossy();
@@ -329,9 +331,13 @@ fn draft_pr(
 }
 
 fn is_protected_worktree_missing(wt: &Path) -> bool {
-    !wt.join("claude/rules")
+    !wt.join("claude")
         .symlink_metadata()
         .is_ok_and(|m| m.is_dir())
+        || !wt
+            .join("claude/rules")
+            .symlink_metadata()
+            .is_ok_and(|m| m.is_dir())
 }
 
 /// The latest holdout verdict of the observation as one body line.

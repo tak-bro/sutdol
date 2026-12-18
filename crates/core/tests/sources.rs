@@ -496,3 +496,35 @@ fn composite_symlinked_codex_file_is_skipped() {
     let (ev, complete) = retain::walk_days(&Codex::new(t.path("codex")), &days()).unwrap();
     assert!(ev.is_empty() && complete);
 }
+
+#[test]
+fn review_mixed_codex() {
+    let ev = codex_events(
+        &[
+            meta(),
+            message("AgentMessage", "pushed to master"),
+            row(
+                "event_msg",
+                serde_json::json!({"type":"user_message","message":"아니 그거 말고 main 브랜치로"}),
+            ),
+            message("AgentMessage", "fixed"),
+            message("UserMessage", "thanks"),
+        ],
+        "",
+    );
+    assert_eq!(ev.len(), 1);
+}
+
+#[test]
+fn review_pi_edit_body() {
+    let ev = pi_events(&[
+        pi_header(),
+        pi_row(
+            1,
+            serde_json::json!({"role":"assistant","content":[{"type":"toolCall","id":"t1","name":"edit","arguments":{"path":"foo","oldText":"private before","newText":"private after"}}]}),
+        ),
+        pi_result(2, true),
+    ]);
+    assert_eq!(ev.len(), 1);
+    assert!(!ev[0].context.contains("private"), "{}", ev[0].context);
+}

@@ -38,7 +38,7 @@ sutdol status                    # 지금 상태 (읽기 전용)
 | 명령 | 하는 일 |
 |---|---|
 | `sutdol run [--today D] [--days N]` | 세 단계를 순서대로. 한 단계가 실패해도 stderr 에 보고하고 다음 단계로 간다(종료 코드 0) |
-| `sutdol retain [--today D] [--days N] [--rebuild]` | 트랜스크립트 → 이벤트(실패한 도구 호출·사람이 친 교정)·사실. `--days` 기본 3. `--rebuild` 는 이미 끝난 날도 다시 읽는다 |
+| `sutdol retain [--today D] [--days N] [--rebuild]` | 트랜스크립트 → 이벤트(실패한 도구 호출·사람이 친 교정)·사실. `--days` 기본 3. `--rebuild` 는 이미 끝난 날도 다시 읽고 새 이벤트가 있으면 남은 일일 예산 안에서 사실 추출을 재개한다 |
 | `sutdol consolidate` | 사실을 관찰(교훈)로 묶고 `recall.json` 을 쓴다 |
 | `sutdol judge` | holdout A/B 판정 → 이긴 교훈 착지 · 버그·설정 관찰은 이슈로 · `proposed` PR 상태 정리 |
 | `sutdol status` | 이벤트·사실·관찰 수와 판정 중인 교훈 상위 20개 |
@@ -61,6 +61,13 @@ observations: active 46 · candidate 99 · winner 0 · promoted 0 · retired 0
    - `skill:<name>` → 그 SKILL.md `## Learned` 에 PR, CI 초록이면 자동 머지 → `promoted`
    - `project:<name>` → 그 프로젝트 `MEMORY.md` `## Learned` 에 바로 씀 → `promoted`
    - `tool:`·`bash:`·`hook:` → agent-config `claude/rules/learned.md` draft PR(사람이 머지) → `proposed` → 머지되면 `promoted`, 닫으면 `declined`
+
+판정과 착지에는 다음 조건을 적용한다.
+
+- 세션마다 수집 완료일의 첫 노출 arm을 한 번만 센다. 완료일에 기록된 노출 이후 이벤트만 비교한다. 훅이 초 단위로 기록하므로 같은 초의 양수 소수점 시각은 노출 이후로 센다.
+- 각 arm이 15세션 이상이어야 판정한다. 재발 수가 같아도 교정 때문에 판정이 바뀌면 기록한다. 착지 대기 중인 winner가 guard·open·loss를 받으면 두 번 연속 다시 이길 때까지 착지를 보류한다.
+- 노출 기록이나 판정이 있는 교훈 또는 winner의 문장·종류가 바뀌면 이전 ID를 retired로 닫는다. 새 ID는 근거만 이어받고 노출과 판정은 새로 모은다.
+- skill과 전역 규칙은 실제 승격 worktree에서도 보호 목록과 경로의 심링크를 검사한다. recall.json은 매번 새 임시 파일에 쓴 뒤 교체한다.
 
 ### 4. 상태 파일
 
@@ -179,10 +186,10 @@ retain 은 Claude Code 말고 Codex CLI·pi 의 세션에서도 실패한 명령
 - **`SUTDOL_SOURCES`** — 쉼표 목록(`claude`, `codex`, `pi`; 공백·대소문자 무시, 모르는 이름은 버린다). 비었거나 없으면 `claude,codex,pi`.
   읽는 순서는 항상 claude, codex, pi 다.
 - **Codex** — `CODEX_SESSIONS_DIR`, 없으면 `$CODEX_HOME/sessions`, 없으면 `~/.codex/sessions` 아래 `YYYY/MM/DD/*.jsonl`. `event_msg` 의
-  `CommandExecution` 은 exit code 가 0 이 아니면 error, `UserMessage`(옛 파일은 `user_message`)는 사람이 친 턴이다. developer·주입된
+  `CommandExecution` 은 exit code 가 0 이 아니면 error, `UserMessage`(옛 파일은 `user_message`)는 사람이 친 턴이다. 구형과 신형이 섞이면 연속된 같은 내용의 두 형식만 한 턴으로 센다. developer·주입된
   `response_item` 메시지는 사람 턴이 아니다.
 - **pi** — `PI_CODING_AGENT_SESSION_DIR`, 없으면 `~/.pi/agent/sessions` 아래 `<cwd 인코딩>/*.jsonl`. `toolResult` 의 `isError` 는 error
-  (`bash`·`guarded_bash` 는 `Bash` 로 번역돼 `bash:<프로그램>` 스코프가 붙는다), `user` 메시지는 사람 턴이다. `system` 은 버린다.
+  (`bash`·`guarded_bash` 는 `Bash` 로 번역돼 `bash:<프로그램>` 스코프가 붙는다), `user` 메시지는 사람 턴이다. edit의 `oldText`·`newText`는 호출 문맥에서 제외한다. `system` 은 버린다.
 - 루트가 없으면 읽을 게 없는 것이다(완료로 센다). 파일이나 디렉터리를 못 읽으면 그 날은 열린 채로 남아 다음 run 에 다시 본다 —
   Claude 날도 같이 열려 있다. 깨진 row 는 그 row 만 버린다.
 - 헤드리스 `codex exec` 세션(`originator` 가 `codex_exec`)의 프롬프트는 사람 턴이 아니다(Claude 의 `sdk-cli` 와 같다). Codex·pi 파일은 64 MiB 를 넘으면 건너뛰고(stderr 한 줄) 그 날을 열어 두며, 심링크 `.jsonl` 은 읽지 않는다.

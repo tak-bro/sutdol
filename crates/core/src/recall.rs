@@ -45,10 +45,13 @@ fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    let mut tmp = path.as_os_str().to_owned();
-    tmp.push(".tmp");
-    let tmp = std::path::PathBuf::from(tmp);
-    let res = std::fs::write(&tmp, text).and_then(|()| std::fs::rename(&tmp, path));
+    let tmp = crate::memory::stage(
+        path.parent().unwrap_or(Path::new(".")),
+        "recall.json",
+        text,
+        None,
+    )?;
+    let res = std::fs::rename(&tmp, path);
     if res.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
