@@ -61,7 +61,7 @@ pub fn write_recall(con: &Connection, cfg: &Config) -> rusqlite::Result<usize> {
     let mut st = con.prepare(
         "SELECT o.id, o.scope, o.text, COUNT(DISTINCT f.session) AS sessions, COUNT(*) AS proof \
          FROM observations o JOIN evidence v ON v.obs = o.id JOIN facts f ON f.id = v.fact \
-         WHERE o.status IN ('active', 'winner') AND o.kind = 'lesson' GROUP BY o.id \
+         WHERE o.status IN ('active', 'winner', 'proposed') AND o.kind = 'lesson' GROUP BY o.id \
          ORDER BY sessions DESC, proof DESC, o.id",
     )?;
     let rows: Vec<(String, String, String)> = st

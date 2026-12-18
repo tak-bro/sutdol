@@ -14,7 +14,7 @@
 1. **M1 — learn.py 동등 이전.** agent-config `claude/tools/learn.py`(retain → consolidate → judge, holdout 판정, 교정 가드)를
    Rust 로 옮긴다. 트랜스크립트 읽기는 adapter trait 뒤에 둔다. 같은 입력으로 Python 과 Rust 결과를 비교하는 differential
    check 가 초록이면 learn.py 를 은퇴시킨다.
-2. **M2 — memory 층.** CLAUDE.md·MEMORY.md 수정 제안을 같은 holdout 과 가드로 판정한다.
+2. **M2 — memory 층 (완료).** CLAUDE.md·MEMORY.md 수정 제안을 같은 holdout 과 가드로 판정한다. 착지는 아래 "memory 층 (M2)" 절.
 3. **M3 — 다중 에이전트.** Codex·pi 트랜스크립트 adapter 를 붙인다.
 
 ## learn loop
@@ -35,7 +35,7 @@ scripts/diff-learn.sh <retain|facts|consolidate|recall|judge|act|run|real|all>
 
 harness 는 `LEARN_PY_REF`(기본 83eeea20…, correction guard 가 든 agent-config main)의 agent-config 와 비교한다(agent-config 에서 learn.py 는 은퇴했다).
 
-동결된 learn.py 와 일부러 다른 곳 셋(diff 가 깨져도 되돌려 맞추지 않는다): sanitize 가 서식 문자(bidi·tag·U+034F·variation selector)도 지운다, 이슈 capture 문장 앞에 `--` 를 둔다(하네스 스텁이 비교용 로그에서 Python 꼴로 되돌린다), `load_live`·`status` 정렬에 마지막 tie-break 를 둔다.
+동결된 learn.py 와 일부러 다른 곳 셋(diff 가 깨져도 되돌려 맞추지 않는다): sanitize 가 서식 문자(bidi·tag·U+034F·variation selector)도 지운다, 이슈 capture 문장 앞에 `--` 를 둔다(하네스 스텁이 비교용 로그에서 Python 꼴로 되돌린다), `load_live`·`status` 정렬에 마지막 tie-break 를 둔다. 그 밖에 `SUTDOL_MEMORY` 를 켜면 act·run 도 일부러 갈라진다(아래 memory 층) — harness 는 sutdol 쪽을 `SUTDOL_MEMORY=0` 으로 돌린다.
 
 - `retain`~`act`: 단계별 픽스처 트리에서 learn.db 표·recall.json·스텁 로그를 비교한다.
 - `run`: 같은 픽스처에서 양쪽이 `run` 을 한 번 돌려 DB·recall.json·로그·stdout·stderr 를 비교한다.
@@ -43,6 +43,28 @@ harness 는 `LEARN_PY_REF`(기본 83eeea20…, correction guard 가 든 agent-co
 - `all`: 위를 순서대로 모두 돌리고 마지막 줄에 `diff-learn all: identical` 을 낸다.
 
 agent-config 는 별도 전환 PR 이 날 때까지 계속 learn.py 를 돌린다.
+
+## memory 층 (M2)
+
+holdout 으로 이긴 lesson 은 skill: 스코프일 때만 SKILL.md 로 착지한다(M1). M2 는 나머지 winner 를 memory 파일로 착지시킨다.
+판정(holdout A/B + 교정 가드)은 M1 그대로고, 착지만 넓힌다.
+
+- **`project:<name>`** — 그 프로젝트의 Claude Code auto-memory `<CLAUDE_PROJECTS_DIR>/<dir>/memory/MEMORY.md` 의 `## Learned` 에
+  `- <text> <!-- obs:<id> -->` 한 줄을 직접 쓴다(git 밖, 자동 적용). `<dir>` 은 `project_name(dir)` 역매칭으로 찾는다.
+  같은 obs id 는 두 번 들어가지 않는다(멱등). 성공하면 `promoted`.
+- **`tool:`·`bash:`·`hook:`** — agent-config 의 `claude/rules/learned.md`(보호 경로)에 draft PR 을 연다. **사람이 머지한다 —
+  `gh pr merge` 를 부르지 않는다.** `IMPROVE_REPO` 에 `claude/rules/` 가 있고 그 경로가 보호 목록(`.claude/team-protected`)에 있을 때만(목록 파일이 있는데 읽을 수 없어도 보호로 본다)
+  연다. 열린 PR 이 이미 있으면 새로 열지 않는다. PR 을 열면 observation 은 PR url 과 함께 한 트랜잭션으로 `proposed` 가 된다.
+- **사람 확인 없음(project)** — project lesson 은 사람이 보지 않고 MEMORY.md 에 쓴다(자동 착지 결정). 줄마다 `<!-- obs:<id> -->` 가 붙어 있어 손으로 찾아 지울 수 있다. sutdol 은 스스로 줄을 지우지 않는다.
+- **`proposed → promoted|declined`** — 다음 judge 가 PR 상태를 읽어 머지됐으면 `promoted`, 닫혔으면 `declined` 로 옮긴다. 열려 있거나
+  `gh` 가 실패하면 그대로 두고 다음 run 에 다시 본다. url 없는 `proposed` 는 `winner` 로 되돌려 다시 시도한다. `proposed` 동안에도
+  recall.json 에는 winner 와 같은 순위·스코프 상한으로 남는다(머지 전에는 규칙 파일에 없으니 주입이 유일한 전달 경로).
+- **거부** — 쓰지 않고 `promote-failed` 로 남긴다(시도 횟수는 skill 경로와 같다): 맞는 projects 디렉터리가 없거나 둘 이상이다(이름이
+  겹치면 쓰지 않는다 — 한계), 프로젝트 디렉터리·`memory/`·`MEMORY.md` 가 심링크거나 일반 파일·디렉터리가 아니다, 결과가 200줄을 넘는다
+  (Claude Code 는 앞 200줄만 읽는다), 전역 대상이 없거나 보호 경로가 아니다. 쓰기는 같은 디렉터리의 새 임시 파일(`create_new`)에 쓰고
+  rename 한다 — 미리 심어 둔 심링크를 따라가지 않는다.
+- **`SUTDOL_MEMORY`** — 기본 켜짐. `0`(또는 `false`·`off`)이면 M1 동작 그대로다. differential harness 는 sutdol 쪽에 `0` 을 넘긴다.
+  켜면 act·run 이 learn.py 와 일부러 다르다(project·tool·bash·hook lesson winner 를 착지시킨다).
 
 ## 개발
 

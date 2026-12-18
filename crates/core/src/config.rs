@@ -34,6 +34,8 @@ pub struct Config {
     pub gh_cmd: String,
     /// NOTIFY_CMD; None -> `hwip notify ...`.
     pub notify_cmd: Option<String>,
+    /// SUTDOL_MEMORY: land non-skill lesson winners in memory files; on unless "0"/"false"/"off" (any case).
+    pub memory: bool,
 }
 
 pub const HOLDOUT_DEFAULT: i64 = 30;
@@ -101,6 +103,12 @@ impl Config {
                 .unwrap_or(7200),
             gh_cmd: set("GH_CMD").unwrap_or_else(|| "gh".into()),
             notify_cmd: set("NOTIFY_CMD"),
+            memory: set("SUTDOL_MEMORY").is_none_or(|v| {
+                !matches!(
+                    v.trim().to_ascii_lowercase().as_str(),
+                    "0" | "false" | "off"
+                )
+            }),
         }
     }
 }
@@ -140,6 +148,16 @@ mod tests {
             ),
             ("louis-lemon", "origin/main", "gh")
         );
+    }
+
+    #[test]
+    fn memory_is_on_unless_switched_off() {
+        assert!(cfg(&[]).memory);
+        assert!(cfg(&[("SUTDOL_MEMORY", "1")]).memory);
+        assert!(cfg(&[("SUTDOL_MEMORY", "")]).memory);
+        for v in ["0", "false", "FALSE", "Off", " 0 "] {
+            assert!(!cfg(&[("SUTDOL_MEMORY", v)]).memory, "{v}");
+        }
     }
 
     #[test]

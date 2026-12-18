@@ -6,6 +6,7 @@ use crate::act::{act_all, cleanup, notify};
 use crate::clock::{utc_now, utc_stamp};
 use crate::config::Config;
 use crate::consolidate::{note, set_status};
+use crate::memory::follow_proposed;
 use crate::pyjson::py_str;
 use crate::pystr::clip;
 use crate::recall::write_recall;
@@ -241,6 +242,8 @@ pub fn run(cfg: &Config) -> Result<Option<Vec<String>>, Box<dyn std::error::Erro
             set_status(&con, &id, "winner", &why)?;
         }
     }
+    // a PR merged since the last run is settled before act_all looks at winners
+    decided.extend(follow_proposed(cfg, &con));
     decided.extend(act_all(cfg, &con)?);
     write_recall(&con, cfg)?;
     cleanup(cfg, utc_now());

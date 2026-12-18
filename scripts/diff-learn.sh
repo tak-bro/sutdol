@@ -71,8 +71,9 @@ if [ "$STAGE" = real ]; then   # AC-8: retain over the real last 3 finished days
   printf '%s\n' '#!/bin/sh' 'cat >/dev/null' 'exit 1' >"$RT/fail.sh"
   for side in a b; do
     mkdir -p "$RT/$side"
-    if [ "$side" = a ]; then PROG=(python3 "$LEARN_PY"); else PROG=("$ROOT/target/release/sutdol"); fi
-    env CLAUDE_PROJECTS_DIR="${CLAUDE_PROJECTS_DIR:-$HOME/.claude/projects}" LEARN_STATE_DIR="$RT/$side/state" \
+    MEM0=()
+    if [ "$side" = a ]; then PROG=(python3 "$LEARN_PY"); else PROG=("$ROOT/target/release/sutdol"); MEM0=(SUTDOL_MEMORY=0); fi
+    env ${MEM0[@]+"${MEM0[@]}"} CLAUDE_PROJECTS_DIR="${CLAUDE_PROJECTS_DIR:-$HOME/.claude/projects}" LEARN_STATE_DIR="$RT/$side/state" \
         IMPROVE_STATE_DIR="$RT/$side/si-state" AUTO_HARVEST_STATE_DIR="$RT/$side/ah-state" \
         IMPROVE_MODEL_CMD="sh $RT/fail.sh" NOTIFY_CMD=true LANE_RUNNER="$RHOST" IMPROVE_REPO="$RT/repo" \
         "${PROG[@]}" retain --today "$RTODAY" >"$RT/$side/stdout.txt" 2>"$RT/$side/stderr.txt"
@@ -135,7 +136,9 @@ run_side() {
   local side=$1 prog=$2; shift 2
   local d="$T/$side"
   mkdir -p "$d"
-  env CLAUDE_PROJECTS_DIR="$T/projects" LEARN_STATE_DIR="$d/state" IMPROVE_STATE_DIR="$d/si-state" \
+  # the memory layer is sutdol-only (learn.py has none): off for sutdol so both sides stay comparable
+  local mem=(); [ "$prog" = sutdol ] && mem=(SUTDOL_MEMORY=0)
+  env ${mem[@]+"${mem[@]}"} CLAUDE_PROJECTS_DIR="$T/projects" LEARN_STATE_DIR="$d/state" IMPROVE_STATE_DIR="$d/si-state" \
       AUTO_HARVEST_STATE_DIR="$d/ah-state" IMPROVE_MODEL_CMD="python3 $HERE/diff-learn/stub.py" \
       STUB_ANSWER="$T/answer.json" STUB_ANSWER_OPS="$T/answer-ops.json" STUB_LOG="$d/prompts.jsonl" STUB_EXIT1="$STUB_EXIT1_CALLS" STUB_NOANSWER="$STUB_NOANSWER_CALLS" STUB_OPS_SERIES="$STUB_OPS_SERIES" \
       NOTIFY_CMD=true LANE_RUNNER="$HOST" IMPROVE_NOW="$NOW" LEARN_HOLDOUT_PCT=30 AGENT_CONFIG="$AGENT_CONFIG" \
