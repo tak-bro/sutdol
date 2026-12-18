@@ -50,12 +50,12 @@ static GUARD_WORDS: LazyLock<Regex> =
     LazyLock::new(|| compile(r"secur|untrusted|guard|deny|permission|secret", "i"));
 
 /// One row of the acting query (`SELECT *` as a dict).
-struct Obs {
-    id: String,
-    scope: String,
-    text: String,
-    kind: String,
-    status: String,
+pub(crate) struct Obs {
+    pub(crate) id: String,
+    pub(crate) scope: String,
+    pub(crate) text: String,
+    pub(crate) kind: String,
+    pub(crate) status: String,
 }
 
 /// A finished child: exit code (-1 when killed by a signal), stdout, stderr.
@@ -441,7 +441,7 @@ fn skill_target(cfg: &Config, name: &str) -> Option<String> {
 
 /// learn.py `add_learned` -> (byte offset, block) to insert one `- <text> <!-- obs:<id> -->` line at the end of the
 /// `## Learned` section (appended at the end of the file when missing); None when the id is already there.
-fn add_learned(body: &str, text: &str, obs_id: &str) -> Option<(usize, String)> {
+pub(crate) fn add_learned(body: &str, text: &str, obs_id: &str) -> Option<(usize, String)> {
     if body.contains(&format!("<!-- obs:{obs_id} -->")) {
         return None;
     }
@@ -584,7 +584,10 @@ fn failures(con: &Connection, obs_id: &str) -> rusqlite::Result<i64> {
 /// learn.py `act_on` -> a decision line, or None when nothing happened.
 fn act_on(cfg: &Config, con: &Connection, obs: &Obs) -> rusqlite::Result<Option<String>> {
     let (kind, name) = obs.scope.split_once(':').unwrap_or((&obs.scope, ""));
-    let target = if kind == "skill" && obs.kind == "lesson" && obs.status == "winner" {
+    let project = cfg.memory && kind == "project" && obs.kind == "lesson" && obs.status == "winner";
+    let target = if project {
+        None
+    } else if kind == "skill" && obs.kind == "lesson" && obs.status == "winner" {
         match skill_target(cfg, name) {
             Some(t) => Some(t),
             None => return Ok(None),
@@ -602,6 +605,7 @@ fn act_on(cfg: &Config, con: &Connection, obs: &Obs) -> rusqlite::Result<Option<
     }
     let (ok, detail) = match &target {
         Some(t) => promote_skill(cfg, obs, t),
+        None if project => crate::memory::land_project(cfg, obs),
         None => route_issue(cfg, con, obs)?,
     };
     if ok {

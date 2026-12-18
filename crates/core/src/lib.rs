@@ -11,6 +11,7 @@ pub mod facts;
 pub mod human;
 pub mod ids;
 pub mod judge;
+pub mod memory;
 pub mod model;
 pub mod pyjson;
 pub mod pystr;
