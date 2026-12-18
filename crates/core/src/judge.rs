@@ -1,0 +1,282 @@
+//! Ports learn.py `read_exposures`, `one_sided_p`, `arm_counts` and the verdict half of `cmd_judge`.
+//!
+//! The acting loop, `cleanup` and `SI.notify` live in `act.rs`; `run` calls them in Python's order.
+
+use crate::act::{act_all, cleanup, notify};
+use crate::clock::{utc_now, utc_stamp};
+use crate::config::Config;
+use crate::consolidate::{note, set_status};
+use crate::pyjson::py_str;
+use crate::pystr::clip;
+use crate::recall::write_recall;
+use crate::runner::runner_ok;
+use crate::store::connect;
+use rusqlite::{Connection, OptionalExtension};
+use serde_json::Value;
+use std::collections::{BTreeMap, HashSet};
+
+/// Exposed sessions per arm before a verdict.
+const MIN_ARM: i64 = 15;
+/// One-sided two-proportion z-test threshold.
+const P_DECIDE: f64 = 0.1;
+
+/// One exposure row (`exposures.jsonl`): the arm, the session, the first-shown time, the observation.
+pub struct Exposure {
+    arm: String,
+    ts: String,
+    obs: Option<String>,
+    session: String,
+}
+
+/// `read_exposures`: strict UTF-8 (invalid bytes are an error, like Python's UnicodeDecodeError); a missing or
+/// unreadable file is no exposures; a line that is not a JSON object, or has another arm or a non-string ts, is skipped.
+pub fn read_exposures(cfg: &Config) -> Result<Vec<Exposure>, std::str::Utf8Error> {
+    let Ok(bytes) = std::fs::read(cfg.state_dir.join("exposures.jsonl")) else {
+        return Ok(Vec::new());
+    };
+    let text = std::str::from_utf8(&bytes)?;
+    Ok(text
+        .split(['\n', '\r'])
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter_map(|row| {
+            let arm = row
+                .get("arm")?
+                .as_str()
+                .filter(|a| matches!(*a, "treat" | "holdout"))?;
+            let ts = row.get("ts")?.as_str()?;
+            Some(Exposure {
+                arm: arm.into(),
+                ts: ts.into(),
+                obs: row.get("obs").and_then(Value::as_str).map(String::from),
+                // `str(r.get("session"))`: a missing key reads as None
+                session: row.get("session").map_or_else(|| "None".into(), py_str),
+            })
+        })
+        .collect())
+}
+
+/// P-value for "arm a recurs less than arm b" (pooled two-proportion z-test); 1.0 when it cannot say.
+pub fn one_sided_p(k_a: i64, n_a: i64, k_b: i64, n_b: i64) -> f64 {
+    if n_a == 0 || n_b == 0 {
+        return 1.0;
+    }
+    let (fa, fb) = (n_a as f64, n_b as f64);
+    let p = (k_a + k_b) as f64 / (n_a + n_b) as f64;
+    if p <= 0.0 || p >= 1.0 {
+        return 1.0;
+    }
+    let se = (p * (1.0 - p) * (1.0 / fa + 1.0 / fb)).sqrt();
+    let z = (k_b as f64 / fb - k_a as f64 / fa) / se;
+    0.5 * libm::erfc(z / 2.0_f64.sqrt())
+}
+
+/// Python `round(x, 4)`: the exact decimal value rounded half to even, back to the nearest float.
+fn round4(x: f64) -> f64 {
+    format!("{x:.4}").parse().unwrap_or(x)
+}
+
+/// Per arm: [sessions, sessions where a signature of the observation recurred after the first exposure, sessions where
+/// a person corrected the agent after it].
+type Arm = [i64; 3];
+
+fn arm_counts(
+    con: &Connection,
+    obs_id: &str,
+    exposures: &[Exposure],
+    retained: &HashSet<String>,
+) -> rusqlite::Result<(Arm, Arm)> {
+    let sigs: Vec<Option<String>> = con
+        .prepare(
+            "SELECT DISTINCT e.sig FROM evidence v JOIN facts f ON f.id = v.fact \
+             JOIN events e ON e.id = f.event WHERE v.obs = ?",
+        )?
+        .query_map([obs_id], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    // first exposure per (arm, session); the ts slice is by code point
+    let mut first: BTreeMap<(&str, &str), &str> = BTreeMap::new();
+    for r in exposures {
+        let day: String = r.ts.chars().take(10).collect();
+        if r.obs.as_deref() == Some(obs_id) && retained.contains(&day) {
+            let ts = first
+                .entry((r.arm.as_str(), r.session.as_str()))
+                .or_insert(&r.ts);
+            if r.ts.as_str() < *ts {
+                *ts = &r.ts;
+            }
+        }
+    }
+    let (mut treat, mut holdout) = ([0; 3], [0; 3]);
+    let marks = vec!["?"; sigs.len()].join(",");
+    let recur =
+        format!("SELECT 1 FROM events WHERE session = ? AND ts > ? AND sig IN ({marks}) LIMIT 1");
+    for ((arm, session), ts) in first {
+        let out = if arm == "treat" {
+            &mut treat
+        } else {
+            &mut holdout
+        };
+        out[0] += 1;
+        if !sigs.is_empty() {
+            let mut args: Vec<&dyn rusqlite::ToSql> = vec![&session, &ts];
+            args.extend(sigs.iter().map(|s| s as &dyn rusqlite::ToSql));
+            if con
+                .query_row(&recur, args.as_slice(), |_| Ok(()))
+                .optional()?
+                .is_some()
+            {
+                out[1] += 1;
+            }
+        }
+        if con
+            .query_row(
+                "SELECT 1 FROM events WHERE session = ? AND ts > ? AND kind = 'correction' LIMIT 1",
+                [session, ts],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some()
+        {
+            out[2] += 1;
+        }
+    }
+    Ok((treat, holdout))
+}
+
+struct Prev {
+    verdict: Option<String>,
+    counts: [Option<i64>; 4],
+}
+
+/// `cmd_judge`. Returns the decided lines (`retired <id>`), or None when this host is not the
+/// lane runner.
+pub fn run(cfg: &Config) -> Result<Option<Vec<String>>, Box<dyn std::error::Error>> {
+    if !runner_ok(&cfg.lane_runner) {
+        return Ok(None);
+    }
+    let con = connect(&cfg.state_dir)?;
+    let exposures = read_exposures(cfg)?;
+    let retained: HashSet<String> = con
+        .prepare("SELECT day FROM days WHERE events_done = 1")?
+        .query_map([], |r| r.get::<_, String>(0))?
+        .collect::<Result<_, _>>()?;
+    let observations: Vec<(String, Option<String>, Option<String>)> = con
+        .prepare(
+            "SELECT id, text, status FROM observations WHERE status IN ('active', 'winner') \
+             AND kind = 'lesson' ORDER BY id",
+        )?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<Result<_, _>>()?;
+    let mut decided = Vec::new();
+    for (id, text, status) in observations {
+        let (t, h) = arm_counts(&con, &id, &exposures, &retained)?;
+        let ([n_t, k_t, c_t], [n_h, k_h, c_h]) = (t, h);
+        if n_t.min(n_h) < MIN_ARM {
+            continue;
+        }
+        let p_win = one_sided_p(k_t, n_t, k_h, n_h);
+        let p_loss = one_sided_p(k_h, n_h, k_t, n_t);
+        let mut verdict = if p_win < P_DECIDE {
+            "win"
+        } else if p_loss < P_DECIDE {
+            "loss"
+        } else {
+            "open"
+        };
+        if verdict == "win" && one_sided_p(c_h, n_h, c_t, n_t) < P_DECIDE {
+            verdict = "guard"; // fewer recurrences but more corrections
+        }
+        let prev: Option<Prev> = con
+            .query_row(
+                "SELECT verdict, n_t, k_t, n_h, k_h FROM verdicts WHERE obs = ? ORDER BY rowid DESC LIMIT 1",
+                [&id],
+                |r| {
+                    Ok(Prev {
+                        verdict: r.get(0)?,
+                        counts: [r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?],
+                    })
+                },
+            )
+            .optional()?;
+        if prev
+            .as_ref()
+            .is_some_and(|p| p.counts == [Some(n_t), Some(k_t), Some(n_h), Some(k_h)])
+        {
+            continue; // no new data since the last test
+        }
+        con.execute(
+            "INSERT INTO verdicts VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            rusqlite::params![
+                id,
+                utc_stamp(),
+                n_t,
+                k_t,
+                n_h,
+                k_h,
+                round4(p_win),
+                round4(p_loss),
+                verdict
+            ],
+        )?;
+        let settled = prev.is_some_and(|p| p.verdict.as_deref() == Some(verdict));
+        if verdict == "guard" {
+            note(
+                &con,
+                &id,
+                &text,
+                &status,
+                &format!(
+                    "guard: corrected treat {c_t}/{n_t} vs holdout {c_h}/{n_h} (p {:.3})",
+                    one_sided_p(c_h, n_h, c_t, n_t)
+                ),
+            )?;
+        }
+        let why = format!(
+            "holdout: treat {k_t}/{n_t} vs holdout {k_h}/{n_h} (p {:.3}, twice)",
+            p_win.min(p_loss)
+        );
+        if verdict == "loss" && settled {
+            set_status(&con, &id, "retired", &why)?;
+            decided.push(format!("retired {id}"));
+        } else if verdict == "win" && settled && status.as_deref() == Some("active") {
+            set_status(&con, &id, "winner", &why)?;
+        }
+    }
+    decided.extend(act_all(cfg, &con)?);
+    write_recall(&con, cfg)?;
+    cleanup(cfg, utc_now());
+    if !decided.is_empty() {
+        let body = decided.join("\n");
+        notify(
+            cfg,
+            &format!("learn: {} decided", decided.len()),
+            clip(&body, 500),
+            false,
+        );
+    }
+    println!(
+        "judge: {}",
+        if decided.is_empty() {
+            "nothing decided".to_string()
+        } else {
+            decided.join("; ")
+        }
+    );
+    Ok(Some(decided))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Expected values: python3 learn.one_sided_p / round (agent-config 83eeea20).
+    #[test]
+    fn p_value_matches_python() {
+        assert_eq!(one_sided_p(0, 10, 0, 10), 1.0);
+        assert_eq!(one_sided_p(1, 0, 1, 5), 1.0);
+        let p = one_sided_p(2, 20, 12, 20);
+        assert!((p - 0.000458).abs() < 1e-6, "{p}");
+        assert!(one_sided_p(12, 20, 2, 20) > 0.99);
+        assert_eq!(round4(0.03125), 0.0312); // a tie rounds to even
+        assert_eq!(round4(0.5), 0.5);
+    }
+}

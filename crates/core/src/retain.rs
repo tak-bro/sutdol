@@ -1,0 +1,534 @@
+//! Ports learn.py `call_context`, `SessionWalk`, `walk_days` (event side), `finished_days` and the events/days half of
+//! `cmd_retain` (facts come from `facts::retain_facts`).
+
+use crate::clock::{day_number, day_string, utc_today};
+use crate::config::Config;
+use crate::facts::retain_facts;
+use crate::human::{HumanTurns, REJECTED, result_text};
+use crate::ids::short_id;
+use crate::model::Model;
+use crate::pyjson::{Style, dumps, py_str, truthy};
+use crate::pystr::{clip, compile, found, strip, sub_str};
+use crate::redact::scrub;
+use crate::runner::runner_ok;
+use crate::scopes::{bash_program, scope};
+use crate::signature::{HOOK, WS, error_line, signature};
+use crate::source::TranscriptSource;
+use crate::store::connect;
+use fancy_regex::Regex;
+use rusqlite::OptionalExtension;
+use serde_json::{Map, Value};
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::sync::LazyLock;
+
+const TEXT_MAX: usize = 600; // an event's error text / correction as stored
+const CALL_MAX: usize = 300; // the call it answers
+const QUOTE_MAX: usize = 200;
+/// Inputs never stored: file bodies, edits, scripts, prompts. Only the call's shape (path, pattern, skill) is.
+const BODY_KEYS: [&str; 8] = [
+    "content",
+    "new_string",
+    "old_string",
+    "edits",
+    "code",
+    "prompt",
+    "new_source",
+    "body",
+];
+
+static SHELL_ECHO: LazyLock<Regex> = LazyLock::new(|| {
+    compile(
+        r"\AShellError: Command failed with exit code \d+:?\s*\z",
+        "",
+    )
+});
+
+/// One stored event row (`events` columns in INSERT order; `tried` stays at its default 0).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Event {
+    pub id: String,
+    pub session: String,
+    pub project: String,
+    pub day: String,
+    pub ts: String,
+    pub kind: &'static str,
+    pub sig: String,
+    pub scopes: String,
+    pub quote: String,
+    pub text: String,
+    pub context: String,
+    pub human: i64,
+}
+
+/// The call a tool result answers, as a short redacted line: a Bash command, else the input's JSON.
+pub fn call_context(block: &Value) -> String {
+    let empty = Map::new();
+    let inp = block
+        .get("input")
+        .and_then(Value::as_object)
+        .unwrap_or(&empty);
+    let name = block.get("name").map_or_else(|| "None".to_string(), py_str);
+    let text = match inp.get("command") {
+        Some(Value::String(cmd)) if name == "Bash" => cmd.clone(),
+        _ => {
+            let shape: Map<String, Value> = inp
+                .iter()
+                .filter(|(k, _)| !BODY_KEYS.contains(&k.as_str()))
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect();
+            format!(
+                "{name} {}",
+                dumps(&Value::Object(shape), Style::UTF8_SORTED)
+            )
+        }
+    };
+    clip(strip(&scrub(&sub_str(&WS, &text, " "))), CALL_MAX).to_string()
+}
+
+/// self-improve.py `code_mode_noise`: an error row Code Mode logs that is no mistake of its own.
+fn code_mode_noise(tid: &str, text: &str) -> bool {
+    (tid.starts_with("repl_") && text.starts_with("File has not been read yet."))
+        || (tid.starts_with("repl-error-") && found(&SHELL_ECHO, text))
+}
+
+/// One transcript's rows in order -> its events on the wanted days.
+pub struct SessionWalk<'a> {
+    session: &'a str,
+    project: &'a str,
+    days: &'a BTreeSet<String>,
+    turns: HumanTurns,
+    /// tool_use id -> (tool name, context, bash program); only string ids can be looked up by a `tool_use_id`
+    calls: HashMap<String, (String, String, String)>,
+    /// the last Skill the model called under the person's current slash command
+    skill: Option<String>,
+    command: String,
+    last_context: String,
+    seen: HashSet<String>,
+    pub out: Vec<Event>,
+}
+
+impl<'a> SessionWalk<'a> {
+    pub fn new(session: &'a str, project: &'a str, days: &'a BTreeSet<String>) -> Self {
+        SessionWalk {
+            session,
+            project,
+            days,
+            turns: HumanTurns::default(),
+            calls: HashMap::new(),
+            skill: None,
+            command: "-".into(),
+            last_context: String::new(),
+            seen: HashSet::new(),
+            out: Vec::new(),
+        }
+    }
+
+    fn skills(&self) -> Vec<Option<String>> {
+        let command = (self.command != "-").then(|| &self.command[1..]);
+        [command, self.skill.as_deref()]
+            .into_iter()
+            .flatten()
+            .map(|n| scope("skill", Some(n)))
+            .collect()
+    }
+
+    #[allow(clippy::too_many_arguments)] // one event row; the columns are the arguments
+    fn add(
+        &mut self,
+        kind: &'static str,
+        key: &str,
+        day: &str,
+        ts: &str,
+        sig: String,
+        scopes: Vec<Option<String>>,
+        quote: String,
+        text: String,
+        context: &str,
+    ) {
+        let id = short_id(&[self.session, key, kind]);
+        if !self.seen.insert(id.clone()) {
+            return;
+        }
+        let project = scope("project", Some(self.project));
+        let all: BTreeSet<String> = scopes.into_iter().chain([project]).flatten().collect();
+        let list = Value::Array(all.into_iter().map(Value::String).collect());
+        self.out.push(Event {
+            id,
+            session: self.session.into(),
+            project: self.project.into(),
+            day: day.into(),
+            ts: ts.into(),
+            kind,
+            sig,
+            scopes: dumps(&list, Style::DEFAULT),
+            quote,
+            text,
+            context: context.into(),
+            human: i64::from(self.turns.humans > 0),
+        });
+    }
+
+    pub fn feed(&mut self, row: &Value) {
+        let ts = row.get("timestamp").map_or_else(String::new, py_str);
+        let day = clip(&ts, 10).to_string();
+        let content = row.get("message").and_then(|m| m.get("content"));
+        let kind = row.get("type").and_then(Value::as_str);
+        if kind == Some("assistant")
+            && let Some(Value::Array(blocks)) = content
+        {
+            for b in blocks {
+                let Some(name) = b.get("name").and_then(Value::as_str) else {
+                    continue;
+                };
+                if b.get("type").and_then(Value::as_str) != Some("tool_use") {
+                    continue;
+                }
+                let ctx = call_context(b);
+                let inp = b.get("input").filter(|i| i.is_object());
+                let prog = if name == "Bash" {
+                    bash_program(inp.and_then(|i| i.get("command")).and_then(Value::as_str))
+                } else {
+                    String::new()
+                };
+                if let Some(id) = b.get("id").and_then(Value::as_str) {
+                    self.calls
+                        .insert(id.into(), (name.into(), ctx.clone(), prog));
+                }
+                self.last_context = ctx;
+                if name == "Skill"
+                    && let Some(skill) = inp.and_then(|i| i.get("skill")).and_then(Value::as_str)
+                {
+                    self.skill = Some(skill.into());
+                }
+            }
+        }
+        let corrections = self.turns.feed(row);
+        if self.turns.command != self.command {
+            // a new slash command is a new task
+            self.command = self.turns.command.clone();
+            self.skill = None;
+        }
+        if !self.days.contains(&day) {
+            return;
+        }
+        for (sig, _rule, text) in corrections {
+            let quote = clip(&scrub(&text), TEXT_MAX).to_string();
+            let key = format!(
+                "{}{sig}",
+                row.get("uuid")
+                    .filter(|u| truthy(u))
+                    .map_or_else(|| ts.clone(), py_str)
+            );
+            let (skills, ctx) = (self.skills(), self.last_context.clone());
+            self.add(
+                "correction",
+                &key,
+                &day,
+                &ts,
+                sig,
+                skills,
+                quote.clone(),
+                quote,
+                &ctx,
+            );
+        }
+        let (true, Some(Value::Array(blocks))) = (kind == Some("user"), content) else {
+            return;
+        };
+        for b in blocks {
+            let errored = b.get("is_error").is_some_and(truthy);
+            if b.get("type").and_then(Value::as_str) != Some("tool_result") || !errored {
+                continue;
+            }
+            let tid = b.get("tool_use_id").map_or_else(String::new, py_str);
+            let text = result_text(b.get("content"));
+            if code_mode_noise(&tid, &text) || text.starts_with(REJECTED) {
+                continue; // a rejected tool use is a correction (HumanTurns), not an error
+            }
+            let (name, ctx, prog) = self.calls.get(&tid).cloned().unwrap_or_default();
+            let line = error_line(&text);
+            let hook = HOOK.captures(&line).ok().flatten();
+            let mut scopes = self.skills();
+            scopes.extend([
+                scope("tool", (!name.is_empty()).then_some(name.as_str())),
+                scope("bash", Some(&prog)),
+                scope(
+                    "hook",
+                    hook.as_ref().map(|h| h.get(1).map_or("", |m| m.as_str())),
+                ),
+            ]);
+            let quote = clip(&scrub(&line).replacen("exit: ", "", 1), QUOTE_MAX).to_string();
+            let key = if tid.is_empty() {
+                ts.as_str()
+            } else {
+                tid.as_str()
+            };
+            self.add(
+                "error",
+                key,
+                &day,
+                &ts,
+                signature(&text, &prog),
+                scopes,
+                quote,
+                clip(&scrub(&text), TEXT_MAX).to_string(),
+                &ctx,
+            );
+        }
+    }
+}
+
+/// Every event on `days` across the transcripts, plus whether the scan was complete. Not complete = no projects dir
+/// or a transcript that could not be read: the caller keeps those days open.
+pub fn walk_days(
+    source: &dyn TranscriptSource,
+    days: &BTreeSet<String>,
+) -> std::io::Result<(Vec<Event>, bool)> {
+    let scan = source.sessions(days)?;
+    let mut events = Vec::new();
+    for session in &scan.sessions {
+        let mut walk = SessionWalk::new(&session.id, &session.project, days);
+        for row in session.rows() {
+            walk.feed(&row);
+        }
+        events.extend(walk.out);
+    }
+    Ok((events, scan.complete))
+}
+
+/// `[today - k days for k in range(n, 0, -1)]`: the finished days, oldest first, today excluded.
+pub fn finished_days(today: Option<&str>, n: i64) -> Result<Vec<String>, String> {
+    let today = match today {
+        Some(t) => day_number(t).ok_or_else(|| format!("Invalid isoformat string: '{t}'"))?,
+        None => day_number(&utc_today()).expect("utc_today is a date"),
+    };
+    Ok((1..=n).rev().map(|k| day_string(today - k)).collect())
+}
+
+/// What a retain run changed.
+#[derive(Debug, PartialEq)]
+pub struct Report {
+    pub added: usize,
+    pub kept: usize,
+    pub days: Vec<String>,
+}
+
+/// `cmd_retain`. `Ok(None)` = this host is not the lane runner (nothing happens).
+pub fn run(
+    cfg: &Config,
+    source: &dyn TranscriptSource,
+    model: &dyn Model,
+    today: Option<&str>,
+    n: i64,
+    rebuild: bool,
+) -> Result<Option<Report>, Box<dyn std::error::Error>> {
+    if !runner_ok(&cfg.lane_runner) {
+        return Ok(None);
+    }
+    let days = finished_days(today, n)?;
+    let mut con = connect(&cfg.state_dir)?;
+    let done: HashMap<String, bool> = con
+        .prepare("SELECT day, events_done FROM days")?
+        .query_map([], |r| {
+            Ok((
+                r.get("day")?,
+                r.get::<_, Option<i64>>("events_done")?.unwrap_or(0) != 0,
+            ))
+        })?
+        .collect::<Result<_, _>>()?;
+    let walk: BTreeSet<String> = days
+        .iter()
+        .filter(|d| rebuild || !done.get(*d).copied().unwrap_or(false))
+        .cloned()
+        .collect();
+    let mut added = 0;
+    if !walk.is_empty() {
+        let (events, complete) = walk_days(source, &walk)?;
+        let tx = con.transaction()?;
+        for e in &events {
+            added += tx.execute(
+                "INSERT OR IGNORE INTO events (id, session, project, day, ts, kind, sig, scopes, quote, text, context, human) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                rusqlite::params![e.id, e.session, e.project, e.day, e.ts, e.kind, e.sig, e.scopes, e.quote, e.text, e.context, e.human],
+            )?;
+        }
+        if complete {
+            for d in &walk {
+                tx.execute("INSERT INTO days (day, events_done) VALUES (?, 1) ON CONFLICT(day) DO UPDATE SET events_done = 1", [d])?;
+            }
+        }
+        tx.commit()?;
+    }
+    let mut kept = 0;
+    for d in &days {
+        let row: Option<(i64, i64)> = con
+            .query_row(
+                "SELECT events_done, facts_done FROM days WHERE day = ?",
+                [d],
+                |r| {
+                    Ok((
+                        r.get::<_, Option<i64>>(0)?.unwrap_or(0),
+                        r.get::<_, Option<i64>>(1)?.unwrap_or(0),
+                    ))
+                },
+            )
+            .optional()?;
+        if !matches!(row, Some((done, 0)) if done != 0) {
+            continue; // facts wait for a complete walk
+        }
+        let (n, ok) = retain_facts(&mut con, model, d)?;
+        kept += n;
+        if ok {
+            con.execute("UPDATE days SET facts_done = 1 WHERE day = ?", [d])?;
+        }
+    }
+    println!(
+        "retain: events +{added}, facts +{kept} ({})",
+        days.join(", ")
+    );
+    Ok(Some(Report { added, kept, days }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    // Expected values: python3 learn.call_context / SessionWalk (agent-config 83eeea20) on the same rows.
+    #[test]
+    fn call_context_shapes() {
+        let bash = json!({"name": "Bash", "input": {"command": "rtk  gh pr view\n12 --token=abc API_KEY=zz"}});
+        assert_eq!(
+            call_context(&bash),
+            "rtk gh pr view 12 --token=abc API_KEY=<redacted>"
+        );
+        let write = json!({"name": "Write", "input": {"file_path": "/x/한.py", "content": "BODY", "n": 2, "a": [1, "🙂"]}});
+        assert_eq!(
+            call_context(&write),
+            "Write {\"a\": [1, \"🙂\"], \"file_path\": \"/x/한.py\", \"n\": 2}"
+        );
+        assert_eq!(
+            call_context(&json!({"name": "Bash", "input": {"command": 5}})),
+            "Bash {\"command\": 5}"
+        );
+        assert_eq!(call_context(&json!({"name": "Read"})), "Read {}");
+        let long = json!({"name": "Bash", "input": {"command": "가".repeat(400)}});
+        assert_eq!(call_context(&long).chars().count(), 300);
+    }
+
+    #[test]
+    fn code_mode_noise_cases() {
+        assert!(code_mode_noise(
+            "repl_1",
+            "File has not been read yet. Read it first"
+        ));
+        assert!(!code_mode_noise("toolu_1", "File has not been read yet."));
+        assert!(code_mode_noise(
+            "repl-error-9",
+            "ShellError: Command failed with exit code 2:\n "
+        ));
+        assert!(!code_mode_noise(
+            "repl-error-9",
+            "ShellError: Command failed with exit code 2: x"
+        ));
+    }
+
+    #[test]
+    fn finished_days_exclude_today_and_run_oldest_first() {
+        assert_eq!(
+            finished_days(Some("2026-11-08"), 3).unwrap(),
+            ["2026-11-05", "2026-11-06", "2026-11-07"]
+        );
+        assert!(finished_days(Some("2026-11-08"), 0).unwrap().is_empty());
+        assert_eq!(
+            finished_days(Some("2026-03-01"), 1).unwrap(),
+            ["2026-02-28"]
+        );
+        assert!(finished_days(Some("nope"), 1).is_err());
+    }
+
+    fn rows(items: &[Value]) -> (Vec<Event>, BTreeSet<String>) {
+        let days: BTreeSet<String> = ["2026-11-07".to_string()].into();
+        let mut walk = SessionWalk::new("sess", "alpha", &days);
+        for r in items {
+            walk.feed(r);
+        }
+        (walk.out, days)
+    }
+
+    #[test]
+    fn errors_and_corrections_become_events() {
+        let t = |s: &str| format!("2026-11-07T10:0{s}:00Z");
+        let (out, _) = rows(&[
+            json!({"type": "assistant", "timestamp": t("1"), "message": {"content": [
+                {"type": "tool_use", "id": "b1", "name": "Bash", "input": {"command": "rtk gh pr view 12"}}]}}),
+            json!({"type": "user", "timestamp": t("2"), "message": {"content": [
+                {"type": "tool_result", "tool_use_id": "b1", "is_error": true, "content": "Exit code 1\nGraphQL: nope 🙂\r\nkey sk-ant-api03-abcdefghijklmnop1234"}]}}),
+            // a streamed duplicate, a repl noise row and a rejection are not events
+            json!({"type": "user", "timestamp": t("2"), "message": {"content": [
+                {"type": "tool_result", "tool_use_id": "b1", "is_error": true, "content": "Exit code 1\nGraphQL: nope"}]}}),
+            json!({"type": "user", "timestamp": t("3"), "message": {"content": [
+                {"type": "tool_result", "tool_use_id": "repl_1", "is_error": true, "content": "File has not been read yet."}]}}),
+            json!({"type": "assistant", "timestamp": t("4"), "uuid": "a", "message": {"content": [{"type": "text", "text": "ok"}]}}),
+            json!({"type": "user", "timestamp": t("5"), "uuid": "h1", "origin": {"kind": "human"}, "message": {"content": "아니 그거 말고 🙂"}}),
+            json!({"type": "user", "timestamp": "2026-11-06T10:00:00Z", "uuid": "h0", "origin": {"kind": "human"}, "message": {"content": "되돌려"}}),
+        ]);
+        assert_eq!(out.len(), 2);
+        let e = &out[0];
+        assert_eq!(
+            (e.kind, e.day.as_str(), e.human),
+            ("error", "2026-11-07", 0)
+        );
+        assert_eq!(e.sig, "exit: GraphQL: nope 🙂");
+        assert_eq!(e.scopes, "[\"bash:gh\", \"project:alpha\", \"tool:Bash\"]");
+        assert_eq!(e.quote, "GraphQL: nope 🙂");
+        assert_eq!(e.text, "Exit code 1\nGraphQL: nope 🙂\r\nkey <secret>");
+        assert_eq!(e.context, "rtk gh pr view 12");
+        assert_eq!(e.id, "5d1868d1173a0fb1");
+        let c = &out[1];
+        assert_eq!(
+            (c.kind, c.human, c.sig.as_str()),
+            ("correction", 1, "correction:bash:-")
+        );
+        assert_eq!(
+            c.id,
+            short_id(&["sess", "h1correction:bash:-", "correction"])
+        );
+        assert_eq!(c.context, "rtk gh pr view 12");
+    }
+
+    struct NoModel;
+    impl Model for NoModel {
+        fn ask(&self, _: &str, _: &Value, _: &str) -> Result<Value, String> {
+            Err("no model".into())
+        }
+    }
+
+    #[test]
+    fn an_unlistable_root_ends_the_run_and_writes_no_day() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = std::env::temp_dir().join(format!("sutdol-noroot-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let root = tmp.join("projects");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let host = crate::runner::local_host_name();
+        let state = tmp.join("state");
+        let cfg = Config::from_lookup(|k| match k {
+            "LANE_RUNNER" => Some(host.clone()),
+            "LEARN_STATE_DIR" => Some(state.display().to_string()),
+            "HOME" => Some("/h".into()),
+            _ => None,
+        });
+        let source = crate::source::claude_code::ClaudeCode::new(&root);
+        let res = run(&cfg, &source, &NoModel, Some("2026-11-08"), 3, false);
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(res.is_err());
+        let con = connect(&state).unwrap();
+        let days: i64 = con
+            .query_row("SELECT COUNT(*) FROM days", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(days, 0);
+        std::fs::remove_dir_all(tmp).unwrap();
+    }
+}

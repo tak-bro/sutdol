@@ -1,0 +1,183 @@
+//! Ports learn-recall.py `scope`, `bash_program`, `script_of`: the scope names retain stores must match the hook's.
+
+use crate::pystr::{clip, compile, found, split};
+use fancy_regex::Regex;
+use std::sync::LazyLock;
+
+const WRAPPERS: [&str; 8] = [
+    "rtk", "proxy", "env", "command", "time", "nohup", "exec", "sudo",
+];
+const SETUP_PROGRAMS: [&str; 11] = [
+    "export", "cd", "set", "source", ".", "unset", "local", "pushd", "popd", "true", ":",
+];
+
+static ASSIGN: LazyLock<Regex> = LazyLock::new(|| compile(r"^[A-Za-z_]\w*=", ""));
+static PROGRAM: LazyLock<Regex> = LazyLock::new(|| compile(r"\A[\w.+-]{1,40}\z", ""));
+static INTERPRETERS: LazyLock<Regex> = LazyLock::new(|| {
+    compile(
+        r"\A(?:python[\d.]*|bash|sh|zsh|node|bun|deno|ruby|perl)\z",
+        "",
+    )
+});
+static SCRIPT: LazyLock<Regex> =
+    LazyLock::new(|| compile(r"\.(?:py|sh|bash|zsh|js|mjs|cjs|ts|rb|pl)$", ""));
+static CE: LazyLock<Regex> = LazyLock::new(|| compile(r"[ce]", ""));
+
+/// `scope(kind, name)`: `kind:name` with the name cut to `[A-Za-z0-9_.:-]` and 60 code points; None when it is empty.
+pub fn scope(kind: &str, name: Option<&str>) -> Option<String> {
+    let kept: String = name
+        .unwrap_or("")
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | ':' | '-'))
+        .collect();
+    let name = clip(&kept, 60);
+    (!name.is_empty()).then(|| format!("{kind}:{name}"))
+}
+
+/// `os.path.basename`.
+fn basename(p: &str) -> &str {
+    p.rsplit('/').next().unwrap_or(p)
+}
+
+/// `re.split(r"&&|\|\||[;|\n]", cmd)`.
+fn segments(cmd: &str) -> Vec<&str> {
+    let (mut out, mut start, mut i) = (Vec::new(), 0, 0);
+    let b = cmd.as_bytes();
+    while i < b.len() {
+        let width = match b[i] {
+            b'&' if b.get(i + 1) == Some(&b'&') => 2,
+            b'|' if b.get(i + 1) == Some(&b'|') => 2,
+            b';' | b'|' | b'\n' => 1,
+            _ => 0,
+        };
+        if width == 0 {
+            i += 1;
+        } else {
+            out.push(&cmd[start..i]);
+            i += width;
+            start = i;
+        }
+    }
+    out.push(&cmd[start..]);
+    out
+}
+
+/// The program a Bash command runs: the first segment's past VAR=x, wrappers and shell setup; "" when none reads as one.
+pub fn bash_program(cmd: Option<&str>) -> String {
+    for seg in segments(cmd.unwrap_or("")) {
+        let mut words = split(seg);
+        let skip = words
+            .iter()
+            .take_while(|w| WRAPPERS.contains(w) || found(&ASSIGN, w))
+            .count();
+        words.drain(..skip);
+        let Some(first) = words.first() else { continue };
+        let mut name = basename(first.trim_matches(&['\'', '"', '(', ')'][..])).to_string();
+        if SETUP_PROGRAMS.contains(&name.as_str()) {
+            continue;
+        }
+        if found(&INTERPRETERS, &name) {
+            let script = script_of(&words[1..]);
+            if !script.is_empty() {
+                name = script;
+            }
+        }
+        return if found(&PROGRAM, &name) {
+            name
+        } else {
+            String::new()
+        };
+    }
+    String::new()
+}
+
+/// An interpreter's arguments -> the script it runs, or "" so the interpreter names the scope.
+fn script_of(args: &[&str]) -> String {
+    for (i, word) in args.iter().enumerate() {
+        if *word == "-m" {
+            let module = args.get(i + 1).copied().unwrap_or("");
+            return if found(&PROGRAM, module) {
+                module.into()
+            } else {
+                String::new()
+            };
+        }
+        if let Some(flags) = word.strip_prefix('-') {
+            if !word.starts_with("--") && found(&CE, flags) {
+                return String::new();
+            }
+            continue;
+        }
+        let quote = word.chars().next().filter(|c| matches!(c, '\'' | '"'));
+        if let Some(q) = quote
+            && !(word.chars().count() > 1 && word.ends_with(q))
+        {
+            return String::new();
+        }
+        let path = word.trim_matches(&['\'', '"'][..]);
+        if found(&SCRIPT, path) {
+            let temp = ["/tmp/", "/var/folders/", "/private/"]
+                .iter()
+                .any(|p| path.starts_with(p));
+            return if temp {
+                String::new()
+            } else {
+                basename(path).to_string()
+            };
+        }
+    }
+    String::new()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // python3 learn-recall.py bash_program / scope (agent-config 83eeea20); the first block is test-learn.py's vectors.
+    #[test]
+    fn bash_program_vectors() {
+        for (cmd, want) in [
+            ("FOO=1 env python3 x.py", "x.py"),
+            ("python3 -m", "python3"),
+            ("python3 -m pytest -q", "pytest"),
+            ("bun run dev", "bun"),
+            ("deno run x.ts", "x.ts"),
+            ("cd /tmp", ""),
+            ("python3 <<EOF", "python3"),
+            ("export X=1 && cd d; gh api x", "gh"),
+            ("rtk gh pr view 12", "gh"),
+            ("python3 -c 'print(1)'", "python3"),
+            ("bash /tmp/run.sh", "bash"),
+            ("bash ./scripts/check.sh", "check.sh"),
+            ("python3 \"my script.py\"", "python3"),
+            ("(cd x) && ls | wc -l", "ls"),
+            ("한글명 --x", "한글명"),
+            ("a:b --x", ""),
+            ("/usr/bin/git status", "git"),
+            ("git/", ""),
+            ("a||b", "a"),
+            ("true && false", "false"),
+            ("", ""),
+        ] {
+            assert_eq!(bash_program(Some(cmd)), want, "{cmd}");
+        }
+        assert_eq!(bash_program(None), "");
+    }
+
+    #[test]
+    fn scope_names() {
+        assert_eq!(scope("bash", Some("gh")).as_deref(), Some("bash:gh"));
+        assert_eq!(
+            scope("hook", Some("commit-convention.py")).as_deref(),
+            Some("hook:commit-convention.py")
+        );
+        assert_eq!(
+            scope("skill", Some("한글 x/y")).as_deref(),
+            Some("skill:xy")
+        );
+        assert_eq!(scope("project", Some("한글")), None);
+        assert_eq!(scope("tool", None), None);
+        let long = "a".repeat(70);
+        assert_eq!(scope("x", Some(&long)).unwrap().len(), 2 + 60);
+    }
+}
