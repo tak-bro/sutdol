@@ -9,10 +9,11 @@ use crate::act::{
     open_worktree, run_ci, why,
 };
 use crate::config::Config;
+use crate::consolidate::set_status;
 use crate::pystr::{self, strip};
 use crate::scopes::scope;
 use crate::source::claude_code::project_name;
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 use std::collections::HashSet;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -280,4 +281,70 @@ fn verdict_line(con: &Connection, obs_id: &str) -> String {
         },
     );
     row.unwrap_or_else(|_| "No holdout verdict row recorded.".into())
+}
+
+/// Settles every `proposed` observation by its PR -> decision lines. Merged -> promoted, closed -> declined, open or
+/// unreadable -> unchanged (a gh failure only costs one stderr line; the next run asks again).
+pub fn follow_proposed(cfg: &Config, con: &Connection) -> Vec<String> {
+    if !cfg.memory {
+        return Vec::new();
+    }
+    let ids: Vec<String> = match proposed_ids(con) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("self-improve: follow failed: {e}");
+            return Vec::new();
+        }
+    };
+    let mut decided = Vec::new();
+    for id in ids {
+        match follow_one(cfg, con, &id) {
+            Ok(Some(line)) => decided.push(line),
+            Ok(None) => {}
+            Err(e) => eprintln!("self-improve: follow {id} failed: {e}"),
+        }
+    }
+    decided
+}
+
+fn proposed_ids(con: &Connection) -> rusqlite::Result<Vec<String>> {
+    con.prepare("SELECT id FROM observations WHERE status = 'proposed' ORDER BY id")?
+        .query_map([], |r| r.get(0))?
+        .collect()
+}
+
+fn follow_one(cfg: &Config, con: &Connection, id: &str) -> Result<Option<String>, String> {
+    let db = |e: rusqlite::Error| e.to_string();
+    let reason: Option<String> = con
+        .query_row(
+            "SELECT reason FROM history WHERE obs = ? AND status = 'proposed' AND reason LIKE 'proposed %' \
+             ORDER BY rowid DESC LIMIT 1",
+            [id],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(db)?;
+    let url = reason
+        .as_deref()
+        .and_then(|r| r.strip_prefix("proposed "))
+        .map(|u| strip(u).to_string())
+        .filter(|u| !u.is_empty());
+    let Some(url) = url else {
+        // proposed without its PR url: let act propose it again
+        set_status(con, id, "winner", "proposed without url, back to winner").map_err(db)?;
+        return Ok(Some(format!("winner {id} (proposed without url)")));
+    };
+    let view = ["pr", "view", &url, "--json", "state", "-q", ".state"];
+    let r = gh(cfg, &view, &cfg.improve_repo);
+    if r.code != 0 {
+        return Err(why(&r, 200));
+    }
+    let (status, word) = match strip(&r.out) {
+        "MERGED" => ("promoted", "promoted"),
+        "CLOSED" => ("declined", "declined"),
+        "OPEN" => return Ok(None),
+        other => return Err(format!("unexpected PR state {other:?}")),
+    };
+    set_status(con, id, status, &format!("{word} {url}")).map_err(db)?;
+    Ok(Some(format!("{word} {id} {url}")))
 }

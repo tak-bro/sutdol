@@ -552,3 +552,134 @@ fn global_off_switch_proposes_nothing() {
     assert!(g.gh_log().is_empty());
     assert!(g.fx.failed("obs-g-1").is_empty());
 }
+
+// ---- slice 03: follow proposed PRs, recall while proposed ----
+
+use sutdol_core::memory::follow_proposed;
+
+impl Gx {
+    /// gh stub for `pr view`: prints `state`, or fails when `state` is empty.
+    fn view_stub(&self, state: &str) -> PathBuf {
+        let p = self.fx.t.0.join("gh-view.sh");
+        let body = format!(
+            "#!/bin/sh\necho \"$*\" >>'{}'\ncase \"$1 $2\" in\n  'pr view') {} ;;\nesac\nexit 0\n",
+            self.log.display(),
+            if state.is_empty() {
+                "echo 'no network' >&2; exit 1".to_string()
+            } else {
+                format!("echo '{state}'")
+            }
+        );
+        fs::write(&p, body).unwrap();
+        let mut perm = fs::metadata(&p).unwrap().permissions();
+        std::os::unix::fs::PermissionsExt::set_mode(&mut perm, 0o755);
+        fs::set_permissions(&p, perm).unwrap();
+        p
+    }
+
+    fn proposed(&self, url: Option<&str>) {
+        let con = connect(&self.fx.state).unwrap();
+        con.execute(
+            "UPDATE observations SET status = 'proposed' WHERE id = 'obs-g-1'",
+            [],
+        )
+        .unwrap();
+        if let Some(u) = url {
+            con.execute(
+                "INSERT INTO history (obs, at, text, status, reason) VALUES ('obs-g-1', 'x', 't', 'proposed', ?)",
+                [format!("proposed {u}")],
+            )
+            .unwrap();
+        }
+    }
+
+    fn follow(&self, memory: &str, gh: &Path) -> Vec<String> {
+        let mut c = self.fx.cfg(memory);
+        c.improve_repo = self.repo.clone();
+        c.gh_cmd = gh.to_string_lossy().into_owned();
+        let con = connect(&self.fx.state).unwrap();
+        follow_proposed(&c, &con)
+    }
+}
+
+fn follow_case(state: &str, want: &str, noted: Option<&str>) {
+    let g = Gx::new(true, true);
+    g.proposed(Some(URL));
+    let stub = g.view_stub(state);
+    let decided = g.follow("1", &stub);
+    assert_eq!(g.fx.status("obs-g-1"), want, "{decided:?}");
+    assert_eq!(!decided.is_empty(), noted.is_some(), "{decided:?}");
+    if let Some(reason) = noted {
+        let con = connect(&g.fx.state).unwrap();
+        let n: i64 = con
+            .query_row(
+                "SELECT COUNT(*) FROM history WHERE obs = 'obs-g-1' AND status = ? AND reason = ?",
+                [want.to_string(), format!("{reason} {URL}")],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(n, 1);
+    }
+    assert!(!g.gh_log().contains("pr merge"));
+}
+
+#[test]
+fn follow_merged_pr_is_promoted() {
+    follow_case("MERGED", "promoted", Some("promoted"));
+}
+
+#[test]
+fn follow_closed_pr_is_declined() {
+    follow_case("CLOSED", "declined", Some("declined"));
+}
+
+#[test]
+fn follow_open_pr_changes_nothing() {
+    follow_case("OPEN", "proposed", None);
+}
+
+#[test]
+fn follow_gh_failure_changes_nothing() {
+    follow_case("", "proposed", None);
+}
+
+#[test]
+fn follow_memory_off_does_nothing() {
+    let g = Gx::new(true, true);
+    g.proposed(Some(URL));
+    let stub = g.view_stub("MERGED");
+    g.follow("0", &stub);
+    assert_eq!(g.fx.status("obs-g-1"), "proposed");
+    assert!(g.gh_log().is_empty());
+}
+
+#[test]
+fn follow_proposed_without_url_goes_back_to_winner() {
+    let g = Gx::new(true, true);
+    g.proposed(None);
+    let stub = g.view_stub("MERGED");
+    let decided = g.follow("1", &stub);
+    assert_eq!(g.fx.status("obs-g-1"), "winner", "{decided:?}");
+    assert!(g.gh_log().is_empty());
+}
+
+#[test]
+fn follow_proposed_lesson_stays_in_recall_json() {
+    let g = Gx::new(true, true);
+    g.proposed(Some(URL));
+    let con = connect(&g.fx.state).unwrap();
+    con.execute(
+        "INSERT INTO facts (id, event, scope, session, day, situation, action, outcome, lesson, quote, consolidated) \
+         VALUES ('f1', 'none', 'bash:gh', 's1', '2026-11-06', 's', 'a', 'o', 'l', 'q', 1)",
+        [],
+    )
+    .unwrap();
+    con.execute(
+        "INSERT INTO evidence (obs, fact) VALUES ('obs-g-1', 'f1')",
+        [],
+    )
+    .unwrap();
+    sutdol_core::recall::write_recall(&con, &g.fx.cfg("1")).unwrap();
+    let doc = fs::read_to_string(g.fx.state.join("recall.json")).unwrap();
+    assert!(doc.contains("obs-g-1") && doc.contains("bash:gh"), "{doc}");
+}
