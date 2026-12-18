@@ -168,3 +168,142 @@ fn composite_config_sources_parse() {
     assert_eq!(get(Some("claude")), ["claude"]);
     assert_eq!(get(Some(" Codex , bogus")), ["codex"]);
 }
+
+#[test]
+fn composite_codex_root_is_a_file_keeps_claude() {
+    let t = Tmp::new();
+    let claude = claude_root(&t);
+    let codex = t.path("codex-is-a-file");
+    fs::write(&codex, "x").unwrap();
+    let state = t.path("state");
+    let source = composite(&claude, &codex, &t.path("no-pi"));
+    let report = retain::run(
+        &cfg(&state),
+        &source,
+        &NoModel,
+        Some("2026-11-08"),
+        3,
+        false,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(report.added, 1);
+    assert_eq!(events_done(&state), 0);
+}
+
+// --- Codex: synthetic rollout files ---
+
+fn row(kind: &str, payload: Value) -> String {
+    serde_json::json!({"timestamp": "2026-11-07T10:00:00Z", "type": kind, "payload": payload})
+        .to_string()
+}
+
+fn command(id: &str, cmd: [&str; 3], code: i64) -> String {
+    row(
+        "event_msg",
+        serde_json::json!({"type": "item_completed", "item": {"type": "CommandExecution", "id": id,
+            "command": cmd, "cwd": "/x", "status": if code == 0 { "completed" } else { "failed" },
+            "exit_code": code, "aggregated_output": "fatal: no upstream branch"}}),
+    )
+}
+
+fn message(kind: &str, text: &str) -> String {
+    row(
+        "event_msg",
+        serde_json::json!({"type": "item_completed", "item": {"type": kind, "content": [{"type": "text", "text": text}]}}),
+    )
+}
+
+fn meta() -> String {
+    row(
+        "session_meta",
+        serde_json::json!({"id": "abc", "cwd": "/Users/x/workspace/alpha"}),
+    )
+}
+
+fn codex_events(lines: &[String], tail: &str) -> Vec<retain::Event> {
+    let t = Tmp::new();
+    let file = t.path("codex/2026/11/07/rollout-1.jsonl");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(&file, format!("{}\n{tail}", lines.join("\n"))).unwrap();
+    let (events, complete) = retain::walk_days(&Codex::new(t.path("codex")), &days()).unwrap();
+    assert!(complete);
+    events
+}
+
+const PUSH: [&str; 3] = ["/bin/zsh", "-lc", "git push"];
+
+#[test]
+fn codex_failed_command_is_an_error_event() {
+    let ev = codex_events(&[meta(), command("c1", PUSH, 1)], "");
+    assert_eq!(ev.len(), 1);
+    let e = &ev[0];
+    assert_eq!((e.kind, e.project.as_str()), ("error", "alpha"));
+    for want in ["tool:Bash", "bash:git", "project:alpha"] {
+        assert!(e.scopes.contains(want), "{} lacks {want}", e.scopes);
+    }
+    assert_eq!(e.context, "git push");
+    assert!(e.session.starts_with("codex-"));
+}
+
+#[test]
+fn codex_successful_command_is_no_event() {
+    assert!(codex_events(&[meta(), command("c1", PUSH, 0)], "").is_empty());
+}
+
+#[test]
+fn codex_typed_correction_after_an_agent_turn() {
+    let ev = codex_events(
+        &[
+            meta(),
+            message("AgentMessage", "pushed to master"),
+            message("UserMessage", "아니 그거 말고 main 브랜치로"),
+        ],
+        "",
+    );
+    assert_eq!(ev.len(), 1);
+    assert_eq!((ev[0].kind, ev[0].human), ("correction", 1));
+}
+
+#[test]
+fn codex_old_style_messages_work_too() {
+    let old = |k: &str, m: &str| row("event_msg", serde_json::json!({"type": k, "message": m}));
+    let ev = codex_events(
+        &[
+            old("agent_message", "pushed to master"),
+            old("user_message", "아니 그거 말고 main 브랜치로"),
+        ],
+        "",
+    );
+    assert_eq!(ev.len(), 1);
+    assert_eq!(ev[0].kind, "correction");
+}
+
+#[test]
+fn codex_injected_response_items_are_not_human_turns() {
+    let resp = |role: &str| {
+        row(
+            "response_item",
+            serde_json::json!({"type": "message", "role": role, "content": [{"type": "input_text", "text": "아니 그거 말고 main 브랜치로"}]}),
+        )
+    };
+    let ev = codex_events(
+        &[
+            meta(),
+            message("AgentMessage", "done"),
+            resp("user"),
+            resp("developer"),
+        ],
+        "",
+    );
+    assert!(ev.is_empty());
+}
+
+#[test]
+fn codex_truncated_last_line_keeps_the_other_events() {
+    let ev = codex_events(
+        &[meta(), command("c1", PUSH, 1)],
+        r#"{"timestamp":"2026-11-07T10:09:00Z","type":"event_msg","payload":{"ty"#,
+    );
+    assert_eq!(ev.len(), 1);
+}

@@ -1,7 +1,7 @@
 //! Ports learn.py `walk_days` file handling and self-improve.py `session_files`, `project_name`, `_OBSERVER_PROJECT`:
 //! Claude Code keeps one `<projects>/<encoded cwd>/<session>.jsonl` per session.
 
-use super::{Scan, Session, TranscriptSource};
+use super::{Scan, Session, TranscriptSource, err, os_message};
 use crate::clock::day_number;
 use crate::pystr::{compile, found, sub_str};
 use fancy_regex::Regex;
@@ -34,10 +34,6 @@ impl ClaudeCode {
     pub fn new(root: impl Into<PathBuf>) -> ClaudeCode {
         ClaudeCode { root: root.into() }
     }
-}
-
-fn err(msg: &str) {
-    eprintln!("self-improve: {msg}");
 }
 
 /// `is_dir` following symlinks, like `os.path.isdir`.
@@ -154,12 +150,6 @@ impl TranscriptSource for ClaudeCode {
         }
         Ok(scan)
     }
-}
-
-/// Python's `e.strerror or e`: the OS message without Rust's " (os error N)" suffix.
-fn os_message(e: &std::io::Error) -> String {
-    let s = e.to_string();
-    s.split(" (os error").next().unwrap_or(&s).to_string()
 }
 
 #[cfg(test)]

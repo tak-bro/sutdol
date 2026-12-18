@@ -74,12 +74,12 @@ impl TranscriptSource for Composite {
     }
 }
 
-fn err(msg: &str) {
+pub(crate) fn err(msg: &str) {
     eprintln!("self-improve: {msg}");
 }
 
 /// Python's `e.strerror or e`: the OS message without Rust's " (os error N)" suffix.
-fn os_message(e: &std::io::Error) -> String {
+pub(crate) fn os_message(e: &std::io::Error) -> String {
     let s = e.to_string();
     s.split(" (os error").next().unwrap_or(&s).to_string()
 }
@@ -132,13 +132,13 @@ fn oldest_secs(days: &BTreeSet<String>) -> f64 {
         .map_or(0.0, |n| n as f64 * 86400.0)
 }
 
-/// Read every file at least as new as the oldest wanted day into a session `<prefix>-<stem>` (project "" until the
-/// adapter fills it from the header row); `translate` turns the raw text into Claude Code shaped rows.
+/// Read every file at least as new as the oldest wanted day into a session `<prefix>-<stem>` ; `translate` turns the raw
+/// text into the session's project and Claude Code shaped rows.
 fn read_sessions(
     files: Vec<PathBuf>,
     days: &BTreeSet<String>,
     prefix: &str,
-    translate: fn(&str) -> String,
+    translate: fn(&str) -> (String, String),
     scan: &mut Scan,
 ) {
     let oldest = oldest_secs(days);
@@ -160,12 +160,9 @@ fn read_sessions(
                     .file_stem()
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_default();
-                let text = String::from_utf8_lossy(&bytes);
-                scan.sessions.push(Session::new(
-                    format!("{prefix}-{stem}"),
-                    String::new(),
-                    translate(&text),
-                ));
+                let (project, text) = translate(&String::from_utf8_lossy(&bytes));
+                scan.sessions
+                    .push(Session::new(format!("{prefix}-{stem}"), project, text));
             }
             Err(e) => {
                 err(&format!(

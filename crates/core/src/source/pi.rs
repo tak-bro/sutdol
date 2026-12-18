@@ -1,7 +1,7 @@
 //! pi keeps one `<sessions>/<encoded cwd>/*.jsonl` per session. The walk lives here; row translation is an identity
 //! stub that yields no rows until the pi slice fills it.
 
-use super::{Scan, TranscriptSource, jsonl_files, read_sessions};
+use super::{Scan, TranscriptSource, err, jsonl_files, os_message, read_sessions};
 use std::collections::BTreeSet;
 use std::fs;
 use std::io;
@@ -18,8 +18,8 @@ impl Pi {
 }
 
 /// Raw pi rows -> Claude Code shaped rows. Stub: no rows yet.
-fn translate(_raw: &str) -> String {
-    String::new()
+fn translate(_raw: &str) -> (String, String) {
+    (String::new(), String::new())
 }
 
 impl TranscriptSource for Pi {
@@ -28,13 +28,22 @@ impl TranscriptSource for Pi {
             sessions: Vec::new(),
             complete: true,
         };
-        let entries = match fs::read_dir(&self.root) {
+        // An optional source never ends the run (that would stop Claude learning): trouble = incomplete scan.
+        let entries = match fs::read_dir(&self.root).and_then(|r| r.collect::<io::Result<Vec<_>>>())
+        {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(scan),
-            Err(e) => return Err(e),
+            Err(e) => {
+                err(&format!(
+                    "unreadable {} ({})",
+                    self.root.display(),
+                    os_message(&e)
+                ));
+                scan.complete = false;
+                return Ok(scan);
+            }
             Ok(e) => e,
         };
         let mut dirs: Vec<PathBuf> = entries
-            .collect::<io::Result<Vec<_>>>()?
             .into_iter()
             .map(|e| e.path())
             .filter(|p| p.is_dir() && !p.is_symlink())
