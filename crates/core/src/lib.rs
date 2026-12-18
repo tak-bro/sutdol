@@ -1,0 +1,17 @@
+//! sutdol engine: observe agent sessions, distill lessons, judge them by holdout, apply the winners.
+//!
+//! M1 ports agent-config `claude/tools/learn.py` (retain -> consolidate -> judge) behind a transcript
+//! adapter, so later milestones can add other agents and layers without touching the judge.
+
+/// The crate version, shown by `sutdol --version`.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+#[cfg(test)]
+mod tests {
+    use super::VERSION;
+
+    #[test]
+    fn version_is_the_package_version() {
+        assert_eq!(VERSION, "0.1.0");
+    }
+}
