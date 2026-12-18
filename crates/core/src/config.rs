@@ -38,6 +38,31 @@ pub struct Config {
 
 pub const HOLDOUT_DEFAULT: i64 = 30;
 
+/// Python `max(0, min(90, int(v)))`; None when `int(v)` raises. Handles the sign, single `_` between digits and
+/// ints past i64 (they clamp).
+fn py_int_clamped(v: &str) -> Option<i64> {
+    let t = crate::pystr::strip(v);
+    let (neg, digits) = match t.strip_prefix('-') {
+        Some(d) => (true, d),
+        None => (false, t.strip_prefix('+').unwrap_or(t)),
+    };
+    let ok = !digits.is_empty()
+        && !digits.starts_with('_')
+        && !digits.ends_with('_')
+        && !digits.contains("__")
+        && digits.chars().all(|c| c.is_ascii_digit() || c == '_');
+    if !ok {
+        return None;
+    }
+    let nonzero = digits.chars().any(|c| matches!(c, '1'..='9'));
+    let big = digits.replace('_', "").trim_start_matches('0').len() > 3;
+    Some(match (neg, nonzero, big) {
+        (true, _, _) | (_, false, _) => 0,
+        (false, true, true) => 90,
+        _ => digits.replace('_', "").parse::<i64>().ok()?.min(90),
+    })
+}
+
 impl Config {
     pub fn from_env() -> Config {
         Config::from_lookup(|k| std::env::var(k).ok())
@@ -62,10 +87,7 @@ impl Config {
             // Python int(): surrounding whitespace allowed; an unset var is the default, an empty one is a ValueError.
             holdout_pct: match get("LEARN_HOLDOUT_PCT") {
                 None => HOLDOUT_DEFAULT,
-                Some(v) => v
-                    .trim()
-                    .parse::<i64>()
-                    .map_or(HOLDOUT_DEFAULT, |n| n.clamp(0, 90)),
+                Some(v) => py_int_clamped(&v).unwrap_or(HOLDOUT_DEFAULT),
             },
             issue_cmd: get("LEARN_ISSUE_CMD").filter(|v| !v.is_empty()),
             model_cmd: set("IMPROVE_MODEL_CMD"),
@@ -135,5 +157,19 @@ mod tests {
         assert_eq!(cfg(&[("LEARN_HOLDOUT_PCT", "-4")]).holdout_pct, 0);
         assert_eq!(cfg(&[("LEARN_HOLDOUT_PCT", "x")]).holdout_pct, 30);
         assert_eq!(cfg(&[("LEARN_HOLDOUT_PCT", " 12 ")]).holdout_pct, 12);
+        let pct = |v: &str| cfg(&[("LEARN_HOLDOUT_PCT", v)]).holdout_pct;
+        assert_eq!(
+            [
+                pct("+5"),
+                pct("1_0"),
+                pct("1__0"),
+                pct("_1"),
+                pct(""),
+                pct("99999999999999999999"),
+                pct("-99999999999999999999"),
+                pct("1.5")
+            ],
+            [5, 10, 30, 30, 30, 90, 0, 30]
+        );
     }
 }

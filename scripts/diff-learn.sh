@@ -64,7 +64,7 @@ printf '%s\n' '{"ops": [{"op": "create", "observation": "", "text": "PR 번호�
 # stays 0 on both sides.
 case $STAGE in retain|real) rm -f "$T/answer.json" "$T/answer-ops.json" ;; esac
 STUB_OPS_SERIES=
-if [ "$STAGE" = consolidate ]; then
+if [ "$STAGE" = consolidate ] || [ "$STAGE" = recall ]; then
   rm -f "$T/answer-ops.json"
   python3 "$HERE/diff-learn/ops.py" "$T"   # answer-ops.<k>.json files
   STUB_OPS_SERIES=1
@@ -84,13 +84,15 @@ run_side() {
       AUTO_HARVEST_STATE_DIR="$d/ah-state" IMPROVE_MODEL_CMD="python3 $HERE/diff-learn/stub.py" \
       STUB_ANSWER="$T/answer.json" STUB_ANSWER_OPS="$T/answer-ops.json" STUB_LOG="$d/prompts.jsonl" STUB_EXIT1="$STUB_EXIT1_CALLS" STUB_NOANSWER="$STUB_NOANSWER_CALLS" STUB_OPS_SERIES="$STUB_OPS_SERIES" \
       LANE_RUNNER="$HOST" IMPROVE_NOW="$NOW" LEARN_HOLDOUT_PCT=30 AGENT_CONFIG="$AGENT_CONFIG" \
-      IMPROVE_REPO="$T/repo" "$@" >"$d/stdout.txt" 2>"$d/stderr.txt"
+      IMPROVE_REPO="$T/repo" "$@" >>"$d/stdout.txt" 2>>"$d/stderr.txt"
 }
 
 # steps for the stage; each step is a learn subcommand line.
 case $STAGE in
   retain|facts|real|self-test) STEPS=("retain --today $TODAY") ;;
-  recall) STEPS=("retain --today $TODAY" "consolidate") ;;
+  # recall: the consolidate run, then evidence events with extra scopes (a bash/skill one is recalled there too, tool:
+  # and project: ones are not; '' and NULL scopes read as []), a winner and a bug-kind active one, then recall again
+  recall) STEPS=("retain --today $TODAY" "seed A s7 bash:git 2" "consolidate" "seed B s8 bash:gh 2" "seed C s9 bash:git 1" "consolidate" "seed D s9 bash:gh 1" "consolidate" "sql" "consolidate" "status") ;;
   # consolidate: seed steps add facts of other sessions/scopes between runs; answer-ops.<k> answers the k-th prompt
   consolidate) STEPS=("retain --today $TODAY" "seed A s7 bash:git 2" "consolidate" "seed B s8 bash:gh 2" "seed C s9 bash:git 1" "consolidate" "seed D s9 bash:gh 1" "consolidate") ;;
   judge|act) die "stage not wired yet (fixtures arrive with its slice)" ;;
@@ -102,9 +104,24 @@ case $STAGE in
   recall) TABLES=(events days facts observations evidence history); PRIMARY=observations ;;
 esac
 
+RECALL_SQL="
+UPDATE events SET scopes = '[\"bash:git\", \"skill:orch\", \"tool:Read\", \"project:alpha\", \"bash:zz\"]' WHERE id = 'e-A-1';
+UPDATE events SET scopes = '[\"bash:git\", \"bash:gh\", \"skill:orch\"]' WHERE id = 'e-B-1';
+UPDATE events SET scopes = '' WHERE id = 'e-D-1';
+UPDATE events SET scopes = NULL WHERE id = 'e-C-1';
+UPDATE observations SET status = 'winner' WHERE text LIKE '%worktree 에서 한다%';
+INSERT OR IGNORE INTO observations (id, scope, text, kind, status, created, updated)
+  VALUES ('obs-extra-1', 'skill:orch', 'orch 는 worktree 에서 시작한다', 'lesson', 'active', '2026-11-08T01:00:00Z', '2026-11-08T01:00:00Z'),
+         ('obs-extra-2', 'bash:git', '네 번째 후보는 잘린다', 'lesson', 'active', '2026-11-08T01:00:00Z', '2026-11-08T01:00:00Z'),
+         ('obs-extra-3', 'bash:git', '다섯 번째', 'lesson', 'active', '2026-11-08T01:00:00Z', '2026-11-08T01:00:00Z'),
+         ('obs-extra-4', 'bash:git', '여섯 번째', 'config', 'active', '2026-11-08T01:00:00Z', '2026-11-08T01:00:00Z');
+INSERT OR IGNORE INTO evidence (obs, fact) VALUES ('obs-extra-1', 'f-A-1'), ('obs-extra-2', 'f-A-2'), ('obs-extra-3', 'f-A-1'),
+  ('obs-extra-3', 'f-B-1'), ('obs-extra-4', 'f-A-1');
+"
 drive() { # drive <side> <python|sutdol>
   local side=$1 prog=$2 step code
   for step in "${STEPS[@]}"; do
+    if [ "$step" = sql ]; then sqlite3 "$T/$side/state/learn.db" "$RECALL_SQL" || exit 1; continue; fi
     if [ "${step%% *}" = seed ]; then "$HERE/diff-learn/seed.sh" "$T/$side/state/learn.db" ${step#seed } || exit 1; continue; fi
     if [ "$prog" = python ]; then run_side "$side" "$prog" python3 "$LEARN_PY" $step
     else run_side "$side" "$prog" "$SUTDOL" $step; fi
@@ -122,6 +139,16 @@ dump b >"$T/b.dump"
 # recall stage also compares recall.json bytes
 if [ "$STAGE" = recall ]; then
   for s in a b; do { echo "== recall.json"; cat "$T/$s/state/recall.json" 2>/dev/null || echo "(no recall.json)"; } >>"$T/$s.dump"; done
+  # both consolidate stdout lines + status stdout
+  for s in a b; do { echo "== stdout"; cat "$T/$s/stdout.txt"; } >>"$T/$s.dump"; done
+  # hook contract: learn-recall.py (read-only) fed the same payloads, built from python's recall.json, against each side
+  HOOK_PY=$AGENT_CONFIG/claude/hooks/learn-recall.py
+  [ -f "$HOOK_PY" ] || die "learn-recall.py not found at $HOOK_PY"
+  [ -s "$T/a/state/recall.json" ] || die "no recall.json from python: hook contract not exercised"
+  for s in a b; do
+    { echo "== hook"; python3 "$HERE/diff-learn/hook.py" "$HOOK_PY" "$T/$s/state" "$T/a/state/recall.json"; } >>"$T/$s.dump"
+  done
+  grep -q '^== call .*rc=0' "$T/a.dump" || die "hook contract not exercised (no hook call ran)"
 fi
 # prompts the model saw, nonce-normalized
 if [ "$STAGE" != real ] && [ "$STAGE" != retain ]; then   # no model call on the compared path before slice 03

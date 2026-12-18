@@ -19,6 +19,7 @@ pub mod runner;
 pub mod scopes;
 pub mod signature;
 pub mod source;
+pub mod status;
 pub mod store;
 
 /// The crate version, shown by `sutdol --version`.

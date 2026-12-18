@@ -80,6 +80,21 @@ fn consolidate() -> ExitCode {
     }
 }
 
+/// learn.py `cmd_status`: read-only, no runner check.
+fn status() -> ExitCode {
+    let cfg = sutdol_core::config::Config::from_env();
+    match sutdol_core::status::render(&cfg) {
+        Ok(text) => {
+            println!("{text}");
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("sutdol: status failed: {e}");
+            ExitCode::from(1)
+        }
+    }
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
@@ -101,6 +116,9 @@ fn main() -> ExitCode {
             }
             if cmd == "consolidate" {
                 return consolidate();
+            }
+            if cmd == "status" {
+                return status();
             }
             // Ported one slice at a time; the differential harness turns green per stage.
             eprintln!("sutdol: {cmd} not implemented");
