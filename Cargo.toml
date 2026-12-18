@@ -13,6 +13,7 @@ rusqlite = { version = "0.32", features = ["bundled"] }
 serde_json = { version = "1", features = ["preserve_order", "float_roundtrip", "arbitrary_precision"] }
 sha1 = "0.10"
 fancy-regex = "0.14"
+libm = "0.2"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

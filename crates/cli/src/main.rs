@@ -95,6 +95,18 @@ fn status() -> ExitCode {
     }
 }
 
+/// learn.py `cmd_judge` (verdicts only until slice 07 adds the acting loop).
+fn judge() -> ExitCode {
+    let cfg = sutdol_core::config::Config::from_env();
+    match sutdol_core::judge::run(&cfg) {
+        Ok(_) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("sutdol: judge failed: {e}");
+            ExitCode::from(1)
+        }
+    }
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
@@ -116,6 +128,9 @@ fn main() -> ExitCode {
             }
             if cmd == "consolidate" {
                 return consolidate();
+            }
+            if cmd == "judge" {
+                return judge();
             }
             if cmd == "status" {
                 return status();

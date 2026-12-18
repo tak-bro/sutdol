@@ -136,11 +136,12 @@ pub fn consolidate_prompt(scope: &str, obs: &[Obs], facts: &[FactRow]) -> String
     out
 }
 
-fn note(
+/// `text` and `status` may be NULL columns, which Python copies through as None.
+pub(crate) fn note(
     con: &Connection,
     obs_id: &str,
-    text: &str,
-    status: &str,
+    text: &dyn rusqlite::ToSql,
+    status: &dyn rusqlite::ToSql,
     reason: &str,
 ) -> rusqlite::Result<()> {
     con.execute(
@@ -178,7 +179,7 @@ pub fn set_status(
             "UPDATE observations SET status = ?, updated = ? WHERE id = ?",
             rusqlite::params![status, utc_stamp(), obs_id],
         )?;
-        note(con, obs_id, &text.unwrap_or_default(), status, reason)?;
+        note(con, obs_id, &text, &status, reason)?;
     }
     Ok(())
 }
@@ -232,7 +233,7 @@ fn apply_op(
             rusqlite::params![oid, scope, text, kind, now, now],
         )?;
         if n == 1 {
-            note(con, &oid, &text, "candidate", "create")?;
+            note(con, &oid, &text, &"candidate", "create")?;
         }
         oid
     } else {

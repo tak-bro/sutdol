@@ -62,7 +62,7 @@ JSON
 printf '%s\n' '{"ops": [{"op": "create", "observation": "", "text": "PR 번호는 gh pr list 로 먼저 확인한다.", "kind": "lesson", "facts": ["{fact:0}"]}]}' >"$T/answer-ops.json"
 # failing model: events only. With no answer file the stub exits 1 on every call, so facts stay empty and `tried`
 # stays 0 on both sides.
-case $STAGE in retain|real) rm -f "$T/answer.json" "$T/answer-ops.json" ;; esac
+case $STAGE in retain|real|judge) rm -f "$T/answer.json" "$T/answer-ops.json" ;; esac
 STUB_OPS_SERIES=
 if [ "$STAGE" = consolidate ] || [ "$STAGE" = recall ]; then
   rm -f "$T/answer-ops.json"
@@ -83,7 +83,7 @@ run_side() {
   env CLAUDE_PROJECTS_DIR="$T/projects" LEARN_STATE_DIR="$d/state" IMPROVE_STATE_DIR="$d/si-state" \
       AUTO_HARVEST_STATE_DIR="$d/ah-state" IMPROVE_MODEL_CMD="python3 $HERE/diff-learn/stub.py" \
       STUB_ANSWER="$T/answer.json" STUB_ANSWER_OPS="$T/answer-ops.json" STUB_LOG="$d/prompts.jsonl" STUB_EXIT1="$STUB_EXIT1_CALLS" STUB_NOANSWER="$STUB_NOANSWER_CALLS" STUB_OPS_SERIES="$STUB_OPS_SERIES" \
-      LANE_RUNNER="$HOST" IMPROVE_NOW="$NOW" LEARN_HOLDOUT_PCT=30 AGENT_CONFIG="$AGENT_CONFIG" \
+      NOTIFY_CMD=true LANE_RUNNER="$HOST" IMPROVE_NOW="$NOW" LEARN_HOLDOUT_PCT=30 AGENT_CONFIG="$AGENT_CONFIG" \
       IMPROVE_REPO="$T/repo" "$@" >>"$d/stdout.txt" 2>>"$d/stderr.txt"
 }
 
@@ -95,13 +95,18 @@ case $STAGE in
   recall) STEPS=("retain --today $TODAY" "seed A s7 bash:git 2" "consolidate" "seed B s8 bash:gh 2" "seed C s9 bash:git 1" "consolidate" "seed D s9 bash:gh 1" "consolidate" "sql" "consolidate" "status") ;;
   # consolidate: seed steps add facts of other sessions/scopes between runs; answer-ops.<k> answers the k-th prompt
   consolidate) STEPS=("retain --today $TODAY" "seed A s7 bash:git 2" "consolidate" "seed B s8 bash:gh 2" "seed C s9 bash:git 1" "consolidate" "seed D s9 bash:gh 1" "consolidate") ;;
-  judge|act) die "stage not wired yet (fixtures arrive with its slice)" ;;
+  # judge: retain makes the days (events_done) and a db; jseed adds observations, evidence, events and exposures; the
+  # second run on the same data writes no row; the third has more sessions (a settled verdict decides). Slice 06 compares
+  # only the verdict half: promote/route/cleanup/notify arrive with the act stage.
+  judge) STEPS=("retain --today $TODAY" "jseed 1" "judge" "judge" "jseed 2" "judge") ;;
+  act) die "stage not wired yet (fixtures arrive with its slice)" ;;
 esac
 case $STAGE in
   retain|self-test|real) TABLES=(events days); PRIMARY=events ;;
   facts) TABLES=(events days facts); PRIMARY=facts ;;
   consolidate) TABLES=(events days facts observations evidence history); PRIMARY=observations ;;
   recall) TABLES=(events days facts observations evidence history); PRIMARY=observations ;;
+  judge) TABLES=(events days facts observations evidence history verdicts); PRIMARY=verdicts ;;
 esac
 
 RECALL_SQL="
@@ -122,6 +127,7 @@ drive() { # drive <side> <python|sutdol>
   local side=$1 prog=$2 step code
   for step in "${STEPS[@]}"; do
     if [ "$step" = sql ]; then sqlite3 "$T/$side/state/learn.db" "$RECALL_SQL" || exit 1; continue; fi
+    if [ "${step%% *}" = jseed ]; then python3 "$HERE/diff-learn/judge-seed.py" "$T/$side/state" ${step#jseed } || exit 1; continue; fi
     if [ "${step%% *}" = seed ]; then "$HERE/diff-learn/seed.sh" "$T/$side/state/learn.db" ${step#seed } || exit 1; continue; fi
     if [ "$prog" = python ]; then run_side "$side" "$prog" python3 "$LEARN_PY" $step
     else run_side "$side" "$prog" "$SUTDOL" $step; fi
@@ -136,11 +142,13 @@ if [ "$STAGE" = self-test ]; then drive b python; else drive b sutdol; fi
 dump() { "$HERE/diff-learn/dump.sh" "$T/$1/state/learn.db" "${TABLES[@]}"; }
 dump a >"$T/a.dump"
 dump b >"$T/b.dump"
-# recall stage also compares recall.json bytes
-if [ "$STAGE" = recall ]; then
+# recall and judge also compare recall.json bytes and stdout
+if [ "$STAGE" = recall ] || [ "$STAGE" = judge ]; then
   for s in a b; do { echo "== recall.json"; cat "$T/$s/state/recall.json" 2>/dev/null || echo "(no recall.json)"; } >>"$T/$s.dump"; done
   # both consolidate stdout lines + status stdout
   for s in a b; do { echo "== stdout"; cat "$T/$s/stdout.txt"; } >>"$T/$s.dump"; done
+fi
+if [ "$STAGE" = recall ]; then
   # hook contract: learn-recall.py (read-only) fed the same payloads, built from python's recall.json, against each side
   HOOK_PY=$AGENT_CONFIG/claude/hooks/learn-recall.py
   [ -f "$HOOK_PY" ] || die "learn-recall.py not found at $HOOK_PY"
@@ -151,7 +159,7 @@ if [ "$STAGE" = recall ]; then
   grep -q '^== call .*rc=0' "$T/a.dump" || die "hook contract not exercised (no hook call ran)"
 fi
 # prompts the model saw, nonce-normalized
-if [ "$STAGE" != real ] && [ "$STAGE" != retain ]; then   # no model call on the compared path before slice 03
+if [ "$STAGE" != real ] && [ "$STAGE" != retain ] && [ "$STAGE" != judge ]; then   # no model call on the compared path before slice 03
   for s in a b; do { echo "== prompts"; sed -E 's/[0-9a-f]{12}/<nonce>/g' "$T/$s/prompts.jsonl" 2>/dev/null; } >>"$T/$s.dump"; done
 fi
 
