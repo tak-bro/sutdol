@@ -6,12 +6,13 @@ use crate::config::Config;
 use crate::ids::{nonce, short_id};
 use crate::model::Model;
 use crate::pyjson::{py_str, truthy};
-use crate::pystr::{clip, compile, found, strip, sub_str};
+use crate::pystr::{clip, compile, found, sub_str};
 use crate::recall::write_recall;
 use crate::redact::scrub;
 use crate::runner::runner_ok;
-use crate::signature::WS;
+use crate::signature::fold_ws;
 use crate::store::connect;
+use crate::store::text_or_none;
 use fancy_regex::Regex;
 use rusqlite::{Connection, OptionalExtension};
 use serde_json::{Value, json};
@@ -110,7 +111,7 @@ pub fn sanitize(text: &str) -> String {
     }
     let text = sub_str(&FENCE, &sub_str(&URL, &sub_str(&TAG, &raw, " "), " "), " ");
     let text = scrub(&text).replace(['<', '>'], " ");
-    clip(strip(&sub_str(&WS, &text, " ")), LESSON_MAX).to_string()
+    clip(&fold_ws(&text), LESSON_MAX).to_string()
 }
 
 pub fn consolidate_prompt(scope: &str, obs: &[Obs], facts: &[FactRow]) -> String {
@@ -272,18 +273,14 @@ fn load_facts(con: &Connection, scope: &str) -> rusqlite::Result<Vec<FactRow>> {
         "SELECT id, situation, action, outcome, lesson, quote FROM facts WHERE scope = ? AND consolidated = 0 \
          ORDER BY day, id LIMIT ?",
     )?;
-    let cell = |r: &rusqlite::Row, i| {
-        r.get::<_, Option<String>>(i)
-            .map(|v| v.unwrap_or_else(|| "None".into()))
-    };
     stmt.query_map(rusqlite::params![scope, FACTS_PER_SCOPE], |r| {
         Ok(FactRow {
-            id: cell(r, 0)?,
-            situation: cell(r, 1)?,
-            action: cell(r, 2)?,
-            outcome: cell(r, 3)?,
-            lesson: cell(r, 4)?,
-            quote: cell(r, 5)?,
+            id: text_or_none(r, 0)?,
+            situation: text_or_none(r, 1)?,
+            action: text_or_none(r, 2)?,
+            outcome: text_or_none(r, 3)?,
+            lesson: text_or_none(r, 4)?,
+            quote: text_or_none(r, 5)?,
         })
     })?
     .collect()
@@ -294,16 +291,12 @@ fn load_live(con: &Connection, scope: &str) -> rusqlite::Result<Vec<Obs>> {
         "SELECT id, kind, text, status FROM observations WHERE scope = ? AND status IN ('candidate', 'active', 'winner') \
          ORDER BY updated DESC LIMIT ?",
     )?;
-    let cell = |r: &rusqlite::Row, i| {
-        r.get::<_, Option<String>>(i)
-            .map(|v| v.unwrap_or_else(|| "None".into()))
-    };
     stmt.query_map(rusqlite::params![scope, OBS_PER_SCOPE], |r| {
         Ok(Obs {
-            id: cell(r, 0)?,
-            kind: cell(r, 1)?,
-            text: cell(r, 2)?,
-            status: cell(r, 3)?,
+            id: text_or_none(r, 0)?,
+            kind: text_or_none(r, 1)?,
+            text: text_or_none(r, 2)?,
+            status: text_or_none(r, 3)?,
         })
     })?
     .collect()

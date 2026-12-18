@@ -10,6 +10,7 @@ use crate::facts::clip_str;
 use crate::model::{run_with_timeout, tail};
 use crate::pyjson::{py_str, truthy};
 use crate::pystr::{self, clip, compile, found, is_space, split, strip};
+use crate::store::text_or_empty;
 use fancy_regex::Regex;
 use rusqlite::Connection;
 use serde_json::Value;
@@ -625,13 +626,12 @@ pub fn act_all(cfg: &Config, con: &Connection) -> rusqlite::Result<Vec<String>> 
              OR (status = 'active' AND kind IN ('bug', 'config')) ORDER BY id",
         )?
         .query_map([], |r| {
-            let s = |i| r.get::<_, Option<String>>(i).map(Option::unwrap_or_default);
             Ok(Obs {
-                id: s(0)?,
-                scope: s(1)?,
-                text: s(2)?,
-                kind: s(3)?,
-                status: s(4)?,
+                id: text_or_empty(r, 0)?,
+                scope: text_or_empty(r, 1)?,
+                text: text_or_empty(r, 2)?,
+                kind: text_or_empty(r, 3)?,
+                status: text_or_empty(r, 4)?,
             })
         })?
         .collect::<Result<_, _>>()?;

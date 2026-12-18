@@ -3,9 +3,10 @@
 use crate::ids::{nonce, short_id};
 use crate::model::Model;
 use crate::pyjson::{py_str, truthy};
-use crate::pystr::{clip as clip_chars, len, strip, sub_str};
+use crate::pystr::{clip as clip_chars, len};
 use crate::redact::scrub;
-use crate::signature::WS;
+use crate::signature::fold_ws;
+use crate::store::text_or_empty;
 use rusqlite::Connection;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
@@ -115,7 +116,7 @@ fn clip(v: Option<&Value>, limit: usize) -> String {
 }
 
 pub(crate) fn clip_str(text: &str, limit: usize) -> String {
-    clip_chars(strip(&sub_str(&WS, text, " ")), limit).to_string()
+    clip_chars(&fold_ws(text), limit).to_string()
 }
 
 /// A model fact -> the row to store, or None.
@@ -190,18 +191,17 @@ fn load_untried(con: &Connection, day: &str) -> rusqlite::Result<Vec<FactEvent>>
          WHERE day = ? AND tried = 0 ORDER BY rowid",
     )?;
     stmt.query_map([day], |r| {
-        let s = |i: usize| r.get::<_, Option<String>>(i).map(Option::unwrap_or_default);
         Ok(FactEvent {
-            id: s(0)?,
-            session: s(1)?,
-            day: s(2)?,
-            ts: s(3)?,
-            kind: s(4)?,
-            sig: s(5)?,
-            scopes: s(6)?,
-            quote: s(7)?,
-            text: s(8)?,
-            context: s(9)?,
+            id: text_or_empty(r, 0)?,
+            session: text_or_empty(r, 1)?,
+            day: text_or_empty(r, 2)?,
+            ts: text_or_empty(r, 3)?,
+            kind: text_or_empty(r, 4)?,
+            sig: text_or_empty(r, 5)?,
+            scopes: text_or_empty(r, 6)?,
+            quote: text_or_empty(r, 7)?,
+            text: text_or_empty(r, 8)?,
+            context: text_or_empty(r, 9)?,
         })
     })?
     .collect()

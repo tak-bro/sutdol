@@ -1,8 +1,8 @@
 //! Ports self-improve.py `HumanTurns`, `_CORRECTION_RULES`, `correction_rule`, `clean_human`, `turn_action`, `result_text`
 //! and `_REJECTED`: a person telling the model its last action was wrong.
 
-use crate::pystr::{clip, compile, found, len, lstrip, strip, sub_str};
-use crate::signature::WS;
+use crate::pystr::{clip, compile, found, len, lstrip, sub_str};
+use crate::signature::fold_ws;
 use fancy_regex::Regex;
 use serde_json::Value;
 use std::collections::BTreeSet;
@@ -72,7 +72,7 @@ pub fn result_text(content: Option<&Value>) -> String {
 pub fn clean_human(text: &str) -> String {
     let text = sub_str(&BLOCK, text, " ");
     let text = sub_str(&ATTACH, &text, " ");
-    strip(&sub_str(&WS, &text, " ")).to_string()
+    fold_ws(&text)
 }
 
 /// The rule a cleaned message matches, else None. After a rejected tool use the next message is the person's

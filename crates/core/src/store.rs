@@ -44,6 +44,17 @@ pub fn connect(state_dir: &Path) -> rusqlite::Result<Connection> {
     Ok(con)
 }
 
+/// A TEXT column as Python's `str(row[i])` sees it: NULL becomes "None".
+pub(crate) fn text_or_none(r: &rusqlite::Row, i: usize) -> rusqlite::Result<String> {
+    r.get::<_, Option<String>>(i)
+        .map(|v| v.unwrap_or_else(|| "None".into()))
+}
+
+/// A TEXT column with NULL read as "" (Python's `row[i] or ""`).
+pub(crate) fn text_or_empty(r: &rusqlite::Row, i: usize) -> rusqlite::Result<String> {
+    r.get::<_, Option<String>>(i).map(Option::unwrap_or_default)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

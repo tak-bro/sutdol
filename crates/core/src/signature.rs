@@ -30,6 +30,11 @@ static UUID: LazyLock<Regex> = LazyLock::new(|| {
 static HEX: LazyLock<Regex> = LazyLock::new(|| compile(r"\b[0-9a-f]{7,40}\b", "i"));
 static NUM: LazyLock<Regex> = LazyLock::new(|| compile(r"\d+(?:\.\d+)?", ""));
 pub(crate) static WS: LazyLock<Regex> = LazyLock::new(|| compile(r"\s+", ""));
+
+/// `" ".join(text.split())`: whitespace runs folded to one space, ends stripped.
+pub(crate) fn fold_ws(text: &str) -> String {
+    strip(&sub_str(&WS, text, " ")).to_string()
+}
 static FILLER: LazyLock<Regex> =
     LazyLock::new(|| compile(r"^exit: |^Exit code |<n>|<hex>|<id>|<path>|<empty>", ""));
 static LETTER: LazyLock<Regex> = LazyLock::new(|| compile(r"[A-Za-z]", ""));
@@ -87,7 +92,7 @@ pub fn signature(text: &str, prog: &str) -> String {
         }
     });
     let line = sub_str(&NUM, &line, "<n>");
-    let line = strip(&sub_str(&WS, &line, " ")).to_string();
+    let line = fold_ws(&line);
     let sig = match clip(&line, SIGNATURE_MAX) {
         "" => "<empty>".to_string(),
         s => s.to_string(),
