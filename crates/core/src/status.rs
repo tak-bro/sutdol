@@ -31,10 +31,11 @@ pub fn render(cfg: &Config) -> rusqlite::Result<String> {
         parts.push(format!("{k} {}", count(k)?));
     }
     let _ = writeln!(out, "observations: {}", parts.join(" · "));
+    // `o.id DESC` as the last key pins the tie order Python's SQLite produced on the reference host (ASC differed).
     let mut st = con.prepare(
         "SELECT o.scope, o.status, o.text, COUNT(DISTINCT f.session) AS s FROM observations o \
          JOIN evidence v ON v.obs = o.id JOIN facts f ON f.id = v.fact WHERE o.status IN ('active', \
-         'winner') GROUP BY o.id ORDER BY s DESC LIMIT 20",
+         'winner') GROUP BY o.id ORDER BY s DESC, o.id DESC LIMIT 20",
     )?;
     let rows = st.query_map([], |r| {
         Ok((

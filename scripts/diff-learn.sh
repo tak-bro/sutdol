@@ -7,7 +7,14 @@ set -uo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/.." && pwd)
 AGENT_CONFIG=${AGENT_CONFIG:-$HOME/workspace/tak-bro/agent-config}
-LEARN_PY=$AGENT_CONFIG/claude/tools/learn.py
+# The Python side is a frozen reference: it runs from this agent-config commit (learn.py is retired on agent-config main),
+# not from the working checkout. AGENT_CONFIG below then points at the extracted tree, so learn.py, learn-recall.py and
+# issue-graph.py's protected list all come from the ref.
+LEARN_PY_REF=${LEARN_PY_REF:-83eeea20cea2270f2b0bf8977570265ddafce345}
+PIN=
+KEEP_T=
+cleanup() { [ -n "$PIN" ] && rm -rf "$PIN"; [ -n "${RT:-}" ] && rm -rf "$RT"; [ -n "${T:-}" ] && [ -z "$KEEP_T" ] && rm -rf "$T"; return 0; }
+trap cleanup EXIT
 SUTDOL=$ROOT/target/debug/sutdol
 STAGE=${1:-}
 TODAY=2026-11-08
@@ -15,12 +22,37 @@ NOW=2026-11-08T01:00:00Z
 
 die() { echo "diff-learn $STAGE: $*"; exit 1; }
 
+pin_python() {
+  if [ -n "${LEARN_PY_REF_DIR:-}" ]; then   # `all` pinned once; the child stages reuse it
+    AGENT_CONFIG=$LEARN_PY_REF_DIR
+    LEARN_PY=$AGENT_CONFIG/claude/tools/learn.py
+    return 0
+  fi
+  git -C "$AGENT_CONFIG" cat-file -e "$LEARN_PY_REF^{commit}" 2>/dev/null ||
+    { echo "diff-learn: ref $LEARN_PY_REF not in $AGENT_CONFIG (git fetch?)"; exit 1; }
+  PIN=$(mktemp -d "${TMPDIR:-/tmp}/diff-learn-ref.XXXXXX")
+  local try step
+  for try in 1 2; do
+    step=archive
+    git -C "$AGENT_CONFIG" archive -o "$PIN/ref.tar" "$LEARN_PY_REF" claude/tools claude/hooks &&
+      { step=tar; tar -x -C "$PIN" -f "$PIN/ref.tar"; } && break
+    [ "$try" = 1 ] && { echo "diff-learn: git $step failed, retrying in 2 s" >&2; sleep 2; }
+    [ "$try" = 2 ] && { echo "diff-learn: git $step failed for $LEARN_PY_REF in $AGENT_CONFIG"; exit 1; }
+  done
+  rm -f "$PIN/ref.tar"
+  AGENT_CONFIG=$PIN
+  LEARN_PY=$PIN/claude/tools/learn.py
+  [ -f "$LEARN_PY" ] || die "learn.py not found in $LEARN_PY_REF"
+}
+
 case $STAGE in
   retain|facts|consolidate|recall|judge|act|run|real|all|self-test) ;;
   *) echo "usage: scripts/diff-learn.sh <retain|facts|consolidate|recall|judge|act|run|real|all|self-test>"; exit 2 ;;
 esac
 
 if [ "$STAGE" = all ]; then
+  pin_python
+  export LEARN_PY_REF_DIR=$PIN
   for s in retain facts consolidate recall judge act run real; do
     out=$("$0" "$s") || { echo "$out"; die "stage $s differs"; }
     echo "$out" | tail -n 1
@@ -30,10 +62,9 @@ if [ "$STAGE" = all ]; then
 fi
 
 if [ "$STAGE" = real ]; then   # AC-8: retain over the real last 3 finished days, read-only, never the real state dir
-  [ -f "$LEARN_PY" ] || die "learn.py not found at $LEARN_PY (set AGENT_CONFIG)"
+  pin_python
   (cd "$ROOT" && cargo build --release -q) || die "cargo build --release failed"
   RT=$(mktemp -d "${TMPDIR:-/tmp}/diff-learn-real.XXXXXX")
-  trap 'rm -rf "$RT"' EXIT
   RHOST=$(/usr/sbin/scutil --get LocalHostName 2>/dev/null || hostname -s)
   RTODAY=$(date -u +%Y-%m-%d)
   mkdir -p "$RT/repo"
@@ -58,14 +89,14 @@ if [ "$STAGE" = real ]; then   # AC-8: retain over the real last 3 finished days
   exit 0
 fi
 
-[ -f "$LEARN_PY" ] || die "learn.py not found at $LEARN_PY (set AGENT_CONFIG)"
+pin_python
 HOST=$(/usr/sbin/scutil --get LocalHostName 2>/dev/null || hostname -s)
 if [ "$STAGE" != self-test ]; then
   (cd "$ROOT" && cargo build -q) || die "cargo build failed"
 fi
 
 T=$(mktemp -d "${TMPDIR:-/tmp}/diff-learn.XXXXXX")
-if [ -n "${DIFF_LEARN_KEEP:-}" ]; then echo "diff-learn: keeping $T"; else trap 'rm -rf "$T"' EXIT; fi
+if [ -n "${DIFF_LEARN_KEEP:-}" ]; then echo "diff-learn: keeping $T"; KEEP_T=1; fi
 mkdir -p "$T/projects" "$T/repo"   # the model runs with IMPROVE_REPO as its cwd
 python3 "$HERE/diff-learn/fixture.py" "$T/projects" ${DIFF_LEARN_EMPTY:+empty}
 
@@ -161,7 +192,7 @@ act_env() {
   local d="$T/$1"
   printf '#!/bin/sh\nexec python3 %s "$@"\n' "$HERE/diff-learn/act-gh.py" >"$T/gh.sh"; chmod +x "$T/gh.sh"
   ACT_ENV=(IMPROVE_REPO="$d/repo" IMPROVE_BASE=origin/main CI_CMD="sh $HERE/diff-learn/act-ci.sh" GH_CMD="$T/gh.sh"
-           GH_LOG="$d/gh.log" LEARN_ISSUE_CMD="python3 $HERE/diff-learn/act-issue.py" ISSUE_LOG="$d/issue.log"
+           GH_LOG="$d/gh.log" ISSUE_RAW_LOG="$d/issue-raw.log" LEARN_ISSUE_CMD="python3 $HERE/diff-learn/act-issue.py" ISSUE_LOG="$d/issue.log"
            NOTIFY_CMD="sh $HERE/diff-learn/act-notify.sh" NOTIFY_LOG="$d/notify.log" CI_LOG="$d/ci.log"
            CI_STATE="$d/ci-state" GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.com GIT_COMMITTER_NAME=t
            GIT_COMMITTER_EMAIL=t@example.com GIT_AUTHOR_DATE=2026-11-08T00:00:00Z GIT_COMMITTER_DATE=2026-11-08T00:00:00Z)
@@ -214,6 +245,13 @@ if [ "$STAGE" = act ] || [ "$STAGE" = run ]; then
   fi
   for s in a b; do sed -i.bak "s#$T/$s#<side>#g" "$T/$s.dump"; rm -f "$T/$s.dump.bak"; done
   grep -q '^commit [0-9a-f]\{40\}' "$T/a.dump" || die "no promoted commit from python: the act path was not exercised"
+  # sutdol's raw capture argv: "--" sits directly before the last element (the sentence), also for the "--"-led one
+  python3 - "$T/b/issue-raw.log" <<'PY' || die "sutdol issue argv: '--' not directly before the sentence"
+import json, sys
+rows = [json.loads(l) for l in open(sys.argv[1])]
+ok = rows and all(r[0] == "capture" and r[-2] == "--" for r in rows) and any(r[-1].startswith("--") for r in rows)
+sys.exit(0 if ok else 1)
+PY
   grep -q 'issue' "$T/a.dump" && grep -q -- '--no-merge' "$T/a.dump" || die "no issue routed by python"
 fi
 if [ "$STAGE" = recall ]; then

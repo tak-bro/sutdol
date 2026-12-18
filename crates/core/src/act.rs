@@ -551,12 +551,15 @@ fn route_issue(cfg: &Config, con: &Connection, obs: &Obs) -> rusqlite::Result<(b
                 .into_owned(),
         ],
     };
+    // `--` before the text: argparse then reads a sentence starting with "--" as the positional, not an option (so the
+    // positional goes last; everything after `--` is positional).
     argv.extend([
         "capture".into(),
-        sentence,
         "--note".into(),
         note_text,
         "--no-merge".into(),
+        "--".into(),
+        sentence,
     ]);
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
     let r = match proc_run(&argv, &cwd, 300) {

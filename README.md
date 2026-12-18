@@ -33,6 +33,10 @@ learn.py 와 같은 환경 변수를 읽는다: `LEARN_STATE_DIR`, `LEARN_MODEL`
 scripts/diff-learn.sh <retain|facts|consolidate|recall|judge|act|run|real|all>
 ```
 
+harness 는 `LEARN_PY_REF`(기본 83eeea20…, correction guard 가 든 agent-config main)의 agent-config 와 비교한다(agent-config 에서 learn.py 는 은퇴했다).
+
+동결된 learn.py 와 일부러 다른 곳 셋(diff 가 깨져도 되돌려 맞추지 않는다): sanitize 가 서식 문자(bidi·tag·U+034F·variation selector)도 지운다, 이슈 capture 문장 앞에 `--` 를 둔다(하네스 스텁이 비교용 로그에서 Python 꼴로 되돌린다), `load_live`·`status` 정렬에 마지막 tie-break 를 둔다.
+
 - `retain`~`act`: 단계별 픽스처 트리에서 learn.db 표·recall.json·스텁 로그를 비교한다.
 - `run`: 같은 픽스처에서 양쪽이 `run` 을 한 번 돌려 DB·recall.json·로그·stdout·stderr 를 비교한다.
 - `real`: 실제 `~/.claude/projects` 의 마지막 3일을 읽기 전용으로 retain 해 events·days 를 비교한다(릴리스 빌드, 별도 임시 상태 디렉터리, 항상 실패하는 모델).
