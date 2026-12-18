@@ -55,6 +55,7 @@ holdout 으로 이긴 lesson 은 skill: 스코프일 때만 SKILL.md 로 착지�
 - **`tool:`·`bash:`·`hook:`** — agent-config 의 `claude/rules/learned.md`(보호 경로)에 draft PR 을 연다. **사람이 머지한다 —
   `gh pr merge` 를 부르지 않는다.** `IMPROVE_REPO` 에 `claude/rules/` 가 있고 그 경로가 보호 목록(`.claude/team-protected`)에 있을 때만
   연다. 열린 PR 이 이미 있으면 새로 열지 않는다. PR 을 열면 observation 은 PR url 과 함께 한 트랜잭션으로 `proposed` 가 된다.
+- **사람 확인 없음(project)** — project lesson 은 사람이 보지 않고 MEMORY.md 에 쓴다(자동 착지 결정). 줄마다 `<!-- obs:<id> -->` 가 붙어 있어 손으로 찾아 지울 수 있다. sutdol 은 스스로 줄을 지우지 않는다.
 - **`proposed → promoted|declined`** — 다음 judge 가 PR 상태를 읽어 머지됐으면 `promoted`, 닫혔으면 `declined` 로 옮긴다. 열려 있거나
   `gh` 가 실패하면 그대로 두고 다음 run 에 다시 본다. url 없는 `proposed` 는 `winner` 로 되돌려 다시 시도한다. `proposed` 동안에도
   recall.json 에는 winner 와 같은 순위·스코프 상한으로 남는다(머지 전에는 규칙 파일에 없으니 주입이 유일한 전달 경로).

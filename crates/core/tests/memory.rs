@@ -456,6 +456,8 @@ fn global_winner_opens_a_draft_pr_and_is_proposed() {
         .find(|l| l.starts_with("pr create"))
         .expect("pr create");
     assert!(create.contains("--draft"), "{create}");
+    // the lesson sits in a code fence, so an @name or #N in it stays inert
+    assert!(log.contains(&format!("```\n{TEXT}\n```")), "{log}");
     assert!(!log.contains("pr merge"), "{log}");
     let branch = g.remote_branches();
     assert!(
@@ -682,4 +684,59 @@ fn follow_proposed_lesson_stays_in_recall_json() {
     sutdol_core::recall::write_recall(&con, &g.fx.cfg("1")).unwrap();
     let doc = fs::read_to_string(g.fx.state.join("recall.json")).unwrap();
     assert!(doc.contains("obs-g-1") && doc.contains("bash:gh"), "{doc}");
+}
+
+// ---- security follow-ups ----
+
+fn set_text(fx: &Fx, id: &str, text: &str) {
+    let con = connect(&fx.state).unwrap();
+    con.execute(
+        "UPDATE observations SET text = ? WHERE id = ?",
+        rusqlite::params![text, id],
+    )
+    .unwrap();
+}
+
+#[test]
+fn refuse_unsanitized_text() {
+    let fx = Fx::new();
+    let dir = fx.pdir("-Users-x-workspace-alpha");
+    set_text(&fx, ID, "alpha \u{202e}evil");
+    fx.run("1");
+    assert_refused(&fx, "bidi text");
+    assert!(
+        fx.failed(ID)[0].contains("lesson text fails sanitize"),
+        "{:?}",
+        fx.failed(ID)
+    );
+    assert!(!dir.join("memory").exists());
+}
+
+#[test]
+fn global_unsanitized_text() {
+    let g = Gx::new(true, true);
+    set_text(&g.fx, "obs-g-1", "bash \u{202e}evil");
+    let stub = g.stub("", false);
+    g.run("1", &stub);
+    assert_eq!(g.fx.status("obs-g-1"), "winner");
+    assert!(g.fx.failed("obs-g-1")[0].contains("lesson text fails sanitize"));
+    assert!(!g.gh_log().contains("pr create"));
+    assert!(!g.remote_branches().contains("learn-memory"));
+}
+
+#[test]
+fn project_keeps_file_mode() {
+    use std::os::unix::fs::PermissionsExt;
+    let fx = Fx::new();
+    let dir = fx.pdir("-Users-x-workspace-alpha");
+    fs::create_dir(dir.join("memory")).unwrap();
+    let f = dir.join("memory/MEMORY.md");
+    fs::write(&f, "# Memory\n").unwrap();
+    fs::set_permissions(&f, fs::Permissions::from_mode(0o600)).unwrap();
+    fx.run("1");
+    assert_eq!(fx.status(ID), "promoted");
+    assert_eq!(
+        fs::metadata(&f).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
 }

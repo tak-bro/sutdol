@@ -9,7 +9,7 @@ use crate::act::{
     open_worktree, run_ci, why,
 };
 use crate::config::Config;
-use crate::consolidate::set_status;
+use crate::consolidate::{sanitize, set_status};
 use crate::pystr::{self, strip};
 use crate::scopes::scope;
 use crate::source::claude_code::project_name;
@@ -93,7 +93,29 @@ pub(crate) fn land_project(cfg: &Config, obs: &Obs) -> (bool, String) {
     land(cfg, obs).map_or_else(|e| (false, e), |path| (true, format!("memory {path}")))
 }
 
+/// learn.db may hold rows an older, weaker sanitizer let through: nothing lands that sanitize would change or refuse.
+fn check_text(obs: &Obs) -> Result<(), String> {
+    if sanitize(&obs.text) == obs.text && !obs.text.is_empty() {
+        Ok(())
+    } else {
+        Err("lesson text fails sanitize".into())
+    }
+}
+
+/// `text` as a Markdown code block whose fence is longer than any backtick run inside it (no @mention, #N or link
+/// is live in a PR body, and nothing breaks out of the block).
+fn fenced(text: &str) -> String {
+    let (mut run, mut longest) = (0, 0);
+    for c in text.chars() {
+        run = if c == '`' { run + 1 } else { 0 };
+        longest = longest.max(run);
+    }
+    let fence = "`".repeat((longest + 1).max(3));
+    format!("{fence}\n{text}\n{fence}")
+}
+
 fn land(cfg: &Config, obs: &Obs) -> Result<String, String> {
+    check_text(obs)?;
     let file = project_memory(cfg, &obs.scope)?;
     let shown = file.display().to_string();
     let memory = file.parent().ok_or("MEMORY.md has no parent")?;
@@ -101,6 +123,7 @@ fn land(cfg: &Config, obs: &Obs) -> Result<String, String> {
         // create_dir, not create_dir_all: project_memory already checked the project dir is a real one
         fs::create_dir(memory).map_err(|e| format!("{}: {e}", memory.display()))?;
     }
+    let mode = fs::symlink_metadata(&file).ok().map(|m| m.permissions());
     let old = match fs::read_to_string(&file) {
         Ok(s) => s,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
@@ -115,13 +138,18 @@ fn land(cfg: &Config, obs: &Obs) -> Result<String, String> {
     if lines > MAX_LINES {
         return Err(format!("memory index over {MAX_LINES} lines ({lines})"));
     }
-    write_new(memory, &file, &new).map_err(|e| format!("{shown}: {e}"))?;
+    write_new(memory, &file, &new, mode).map_err(|e| format!("{shown}: {e}"))?;
     Ok(shown)
 }
 
 /// Writes `body` to a fresh `create_new` file in `dir` (so a pre-planted link is never followed), then renames it
 /// onto `target`.
-fn write_new(dir: &Path, target: &Path, body: &str) -> std::io::Result<()> {
+fn write_new(
+    dir: &Path,
+    target: &Path,
+    body: &str,
+    mode: Option<fs::Permissions>,
+) -> std::io::Result<()> {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
@@ -133,6 +161,7 @@ fn write_new(dir: &Path, target: &Path, body: &str) -> std::io::Result<()> {
     let mut f = OpenOptions::new().write(true).create_new(true).open(&tmp)?;
     let done = f
         .write_all(body.as_bytes())
+        .and_then(|()| mode.map_or(Ok(()), |m| f.set_permissions(m)))
         .and_then(|()| f.sync_all())
         .and_then(|()| fs::rename(&tmp, target));
     if done.is_err() {
@@ -150,6 +179,7 @@ pub(crate) fn propose_global(cfg: &Config, con: &Connection, obs: &Obs) -> (bool
 }
 
 fn propose(cfg: &Config, con: &Connection, obs: &Obs) -> Result<String, String> {
+    check_text(obs)?;
     let root = &cfg.improve_repo;
     let rules = root.join("claude/rules");
     if !rules.symlink_metadata().is_ok_and(|m| m.is_dir()) || !is_protected(root, GLOBAL_TARGET) {
@@ -186,11 +216,11 @@ fn draft_pr(
 ) -> Result<String, String> {
     let subject = format!("docs(learn): propose {} for {GLOBAL_TARGET}", obs.id);
     let body = format!(
-        "learn: observation {} (scope {}) recurred less in treated sessions than in holdout ones.\n\n> {}\n\n{}\n\n\
+        "learn: observation {} (scope {}) recurred less in treated sessions than in holdout ones.\n\n{}\n\n{}\n\n\
          {GLOBAL_TARGET} is a protected path: this draft PR needs a human merge. Only its '## Learned' section changes.",
         obs.id,
         obs.scope,
-        obs.text,
+        fenced(&obs.text),
         verdict_line(con, &obs.id)
     );
     if is_protected_worktree_missing(wt) {
@@ -347,4 +377,16 @@ fn follow_one(cfg: &Config, con: &Connection, id: &str) -> Result<Option<String>
     };
     set_status(con, id, status, &format!("{word} {url}")).map_err(db)?;
     Ok(Some(format!("{word} {id} {url}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fenced;
+
+    #[test]
+    fn fence_outgrows_any_backtick_run() {
+        assert_eq!(fenced("a"), "```\na\n```");
+        assert_eq!(fenced("a ``` b"), "````\na ``` b\n````");
+        assert_eq!(fenced("`x`"), "```\n`x`\n```");
+    }
 }
