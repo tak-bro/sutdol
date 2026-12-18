@@ -63,7 +63,7 @@ fn call_model(cfg: &Config, prompt: &str, argv: Vec<String>) -> String {
         Some(cmd) => vec!["/bin/sh".into(), "-c".into(), cmd.clone()],
         None => argv,
     };
-    match run_with_timeout(&argv, &cfg.improve_repo, prompt) {
+    match run_with_timeout(&argv, &cfg.improve_repo, prompt, MODEL_TIMEOUT) {
         Err(e) => {
             eprintln!("self-improve: model call failed: {e}");
             String::new()
@@ -84,6 +84,7 @@ fn run_with_timeout(
     argv: &[String],
     cwd: &std::path::Path,
     input: &str,
+    timeout: Duration,
 ) -> Result<(i32, String, String), String> {
     let mut child = Command::new(&argv[0])
         .args(&argv[1..])
@@ -100,36 +101,55 @@ fn run_with_timeout(
         let _ = stdin.write_all(data.as_bytes()); // a child that exits early closes the pipe; Python ignores that too
     });
     let drain = |mut pipe: Box<dyn Read + Send>| {
+        let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let mut buf = Vec::new();
             let _ = pipe.read_to_end(&mut buf);
-            String::from_utf8_lossy(&buf).into_owned()
-        })
+            let _ = tx.send(String::from_utf8_lossy(&buf).into_owned());
+        });
+        rx
     };
     let out = drain(Box::new(child.stdout.take().expect("piped stdout")));
     let err = drain(Box::new(child.stderr.take().expect("piped stderr")));
-    let deadline = Instant::now() + MODEL_TIMEOUT;
+    let deadline = Instant::now() + timeout;
+    let timed_out = || {
+        format!(
+            "Command '{}' timed out after {} seconds",
+            argv.join(" "),
+            timeout.as_secs()
+        )
+    };
     let status = loop {
         match child.try_wait().map_err(|e| e.to_string())? {
             Some(s) => break s,
             None if Instant::now() >= deadline => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(format!(
-                    "Command '{}' timed out after {} seconds",
-                    argv.join(" "),
-                    MODEL_TIMEOUT.as_secs()
-                ));
+                return Err(timed_out());
             }
             None => std::thread::sleep(Duration::from_millis(20)),
         }
     };
     let _ = writer.join();
-    let code = status.code().unwrap_or(-1);
+    // A grandchild may still hold the pipes open after the child exited: the deadline covers the drain too, like
+    // subprocess.run(timeout=...) (the stuck reader threads are left behind).
+    let wait = |rx: std::sync::mpsc::Receiver<String>| {
+        rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .map_err(|e| match e {
+                std::sync::mpsc::RecvTimeoutError::Timeout => timed_out(),
+                std::sync::mpsc::RecvTimeoutError::Disconnected => String::new(),
+            })
+    };
+    let (out, err) = (wait(out), wait(err));
+    if let (Err(e), _) | (_, Err(e)) = (&out, &err)
+        && !e.is_empty()
+    {
+        return Err(e.clone());
+    }
     Ok((
-        code,
-        out.join().unwrap_or_default(),
-        err.join().unwrap_or_default(),
+        status.code().unwrap_or(-1),
+        out.unwrap_or_default(),
+        err.unwrap_or_default(),
     ))
 }
 
@@ -175,6 +195,33 @@ impl Model for CliModel<'_> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_child_holding_the_pipes_cannot_outlast_the_deadline() {
+        let argv: Vec<String> = ["/bin/sh", "-c", "sleep 30 & echo {}"]
+            .map(String::from)
+            .into();
+        let started = Instant::now();
+        let r = run_with_timeout(
+            &argv,
+            std::path::Path::new("/"),
+            "",
+            Duration::from_millis(600),
+        );
+        assert!(started.elapsed() < Duration::from_secs(10));
+        assert!(r.unwrap_err().contains("timed out after 0 seconds"));
+        let ok = run_with_timeout(
+            &argv[..2]
+                .iter()
+                .cloned()
+                .chain(["echo hi".into()])
+                .collect::<Vec<_>>(),
+            std::path::Path::new("/"),
+            "",
+            Duration::from_secs(5),
+        );
+        assert_eq!(ok.unwrap(), (0, "hi\n".into(), String::new()));
+    }
 
     #[test]
     fn argv_has_compact_schema_and_no_tools() {

@@ -5,12 +5,14 @@
 
 pub mod clock;
 pub mod config;
+pub mod consolidate;
 pub mod facts;
 pub mod human;
 pub mod ids;
 pub mod model;
 pub mod pyjson;
 pub mod pystr;
+pub mod recall;
 pub mod redact;
 pub mod retain;
 pub mod runner;

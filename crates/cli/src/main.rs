@@ -67,6 +67,19 @@ fn retain(flags: &Flags) -> ExitCode {
     }
 }
 
+/// learn.py `cmd_consolidate`: errors exit 1 like Python's traceback.
+fn consolidate() -> ExitCode {
+    let cfg = sutdol_core::config::Config::from_env();
+    let model = sutdol_core::model::CliModel::new(&cfg);
+    match sutdol_core::consolidate::run(&cfg, &model) {
+        Ok(_) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("sutdol: consolidate failed: {e}");
+            ExitCode::from(1)
+        }
+    }
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
@@ -85,6 +98,9 @@ fn main() -> ExitCode {
             }
             if cmd == "retain" {
                 return retain(&flags_of(&args[1..]));
+            }
+            if cmd == "consolidate" {
+                return consolidate();
             }
             // Ported one slice at a time; the differential harness turns green per stage.
             eprintln!("sutdol: {cmd} not implemented");

@@ -41,7 +41,7 @@ if [ "$STAGE" != self-test ]; then
 fi
 
 T=$(mktemp -d "${TMPDIR:-/tmp}/diff-learn.XXXXXX")
-trap 'rm -rf "$T"' EXIT
+if [ -n "${DIFF_LEARN_KEEP:-}" ]; then echo "diff-learn: keeping $T"; else trap 'rm -rf "$T"' EXIT; fi
 mkdir -p "$T/projects" "$T/repo"   # the model runs with IMPROVE_REPO as its cwd
 python3 "$HERE/diff-learn/fixture.py" "$T/projects" ${DIFF_LEARN_EMPTY:+empty}
 
@@ -63,6 +63,12 @@ printf '%s\n' '{"ops": [{"op": "create", "observation": "", "text": "PR 번호�
 # failing model: events only. With no answer file the stub exits 1 on every call, so facts stay empty and `tried`
 # stays 0 on both sides.
 case $STAGE in retain|real) rm -f "$T/answer.json" "$T/answer-ops.json" ;; esac
+STUB_OPS_SERIES=
+if [ "$STAGE" = consolidate ]; then
+  rm -f "$T/answer-ops.json"
+  python3 "$HERE/diff-learn/ops.py" "$T"   # answer-ops.<k>.json files
+  STUB_OPS_SERIES=1
+fi
 
 # facts stage: call 1 answers then exits 1 (kept); the last call of the run answers nothing (its day stays open).
 STUB_EXIT1_CALLS=
@@ -76,7 +82,7 @@ run_side() {
   mkdir -p "$d"
   env CLAUDE_PROJECTS_DIR="$T/projects" LEARN_STATE_DIR="$d/state" IMPROVE_STATE_DIR="$d/si-state" \
       AUTO_HARVEST_STATE_DIR="$d/ah-state" IMPROVE_MODEL_CMD="python3 $HERE/diff-learn/stub.py" \
-      STUB_ANSWER="$T/answer.json" STUB_ANSWER_OPS="$T/answer-ops.json" STUB_LOG="$d/prompts.jsonl" STUB_EXIT1="$STUB_EXIT1_CALLS" STUB_NOANSWER="$STUB_NOANSWER_CALLS" \
+      STUB_ANSWER="$T/answer.json" STUB_ANSWER_OPS="$T/answer-ops.json" STUB_LOG="$d/prompts.jsonl" STUB_EXIT1="$STUB_EXIT1_CALLS" STUB_NOANSWER="$STUB_NOANSWER_CALLS" STUB_OPS_SERIES="$STUB_OPS_SERIES" \
       LANE_RUNNER="$HOST" IMPROVE_NOW="$NOW" LEARN_HOLDOUT_PCT=30 AGENT_CONFIG="$AGENT_CONFIG" \
       IMPROVE_REPO="$T/repo" "$@" >"$d/stdout.txt" 2>"$d/stderr.txt"
 }
@@ -84,7 +90,9 @@ run_side() {
 # steps for the stage; each step is a learn subcommand line.
 case $STAGE in
   retain|facts|real|self-test) STEPS=("retain --today $TODAY") ;;
-  consolidate|recall) STEPS=("retain --today $TODAY" "consolidate") ;;
+  recall) STEPS=("retain --today $TODAY" "consolidate") ;;
+  # consolidate: seed steps add facts of other sessions/scopes between runs; answer-ops.<k> answers the k-th prompt
+  consolidate) STEPS=("retain --today $TODAY" "seed A s7 bash:git 2" "consolidate" "seed B s8 bash:gh 2" "seed C s9 bash:git 1" "consolidate" "seed D s9 bash:gh 1" "consolidate") ;;
   judge|act) die "stage not wired yet (fixtures arrive with its slice)" ;;
 esac
 case $STAGE in
@@ -97,6 +105,7 @@ esac
 drive() { # drive <side> <python|sutdol>
   local side=$1 prog=$2 step code
   for step in "${STEPS[@]}"; do
+    if [ "${step%% *}" = seed ]; then "$HERE/diff-learn/seed.sh" "$T/$side/state/learn.db" ${step#seed } || exit 1; continue; fi
     if [ "$prog" = python ]; then run_side "$side" "$prog" python3 "$LEARN_PY" $step
     else run_side "$side" "$prog" "$SUTDOL" $step; fi
     code=$?
