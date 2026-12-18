@@ -3,7 +3,7 @@ use std::process::ExitCode;
 const USAGE: &str = "usage: sutdol [--version | --help]\n       sutdol retain [--today YYYY-MM-DD] [--days N] [--rebuild]\n       sutdol consolidate | judge | status\n       sutdol run [--today YYYY-MM-DD] [--days N]";
 
 /// learn.py's flags (`--today`, `--days`, `--rebuild`), parsed like its argparse.
-#[derive(Debug, Default, PartialEq)]
+#[derive(Debug, Default, Clone, PartialEq)]
 struct Flags {
     today: Option<String>,
     days: Option<i64>,
@@ -45,39 +45,73 @@ fn flags_of(args: &[String]) -> Flags {
     parse_flags("retain", args).expect("flags were validated")
 }
 
-/// learn.py `cmd_retain`: errors exit 1 like Python's traceback.
-fn retain(flags: &Flags) -> ExitCode {
+type StepResult = Result<(), String>;
+
+/// learn.py `cmd_retain`.
+fn retain_step(flags: &Flags) -> StepResult {
     let cfg = sutdol_core::config::Config::from_env();
     let source = sutdol_core::source::claude_code::ClaudeCode::new(&cfg.projects_dir);
     let days = flags.days.unwrap_or(3);
     let model = sutdol_core::model::CliModel::new(&cfg);
-    match sutdol_core::retain::run(
+    sutdol_core::retain::run(
         &cfg,
         &source,
         &model,
         flags.today.as_deref(),
         days,
         flags.rebuild,
-    ) {
-        Ok(_) => ExitCode::SUCCESS,
+    )
+    .map(|_| ())
+    .map_err(|e| e.to_string())
+}
+
+/// learn.py `cmd_consolidate`.
+fn consolidate_step() -> StepResult {
+    let cfg = sutdol_core::config::Config::from_env();
+    let model = sutdol_core::model::CliModel::new(&cfg);
+    sutdol_core::consolidate::run(&cfg, &model)
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+/// learn.py `cmd_judge`.
+fn judge_step() -> StepResult {
+    let cfg = sutdol_core::config::Config::from_env();
+    sutdol_core::judge::run(&cfg)
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+/// A lone step errors out with exit 1 like Python's traceback.
+fn single(name: &str, r: StepResult) -> ExitCode {
+    match r {
+        Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("sutdol: retain failed: {e}");
+            eprintln!("sutdol: {name} failed: {e}");
             ExitCode::from(1)
         }
     }
 }
 
-/// learn.py `cmd_consolidate`: errors exit 1 like Python's traceback.
-fn consolidate() -> ExitCode {
-    let cfg = sutdol_core::config::Config::from_env();
-    let model = sutdol_core::model::CliModel::new(&cfg);
-    match sutdol_core::consolidate::run(&cfg, &model) {
-        Ok(_) => ExitCode::SUCCESS,
-        Err(e) => {
-            eprintln!("sutdol: consolidate failed: {e}");
-            ExitCode::from(1)
+/// learn.py `cmd_run`: a failing step is reported on stderr and the next one still runs; always exit 0.
+fn run(flags: &Flags) -> ExitCode {
+    let steps: [(&str, StepResult); 3] = [
+        (
+            "retain",
+            retain_step(&Flags {
+                rebuild: false,
+                ..flags.clone()
+            }),
+        ),
+        ("consolidate", consolidate_step()),
+        ("judge", judge_step()),
+    ];
+    for (name, r) in steps {
+        if let Err(e) = r {
+            eprintln!("self-improve: {name} failed: Error: {e}");
         }
     }
+    ExitCode::SUCCESS
 }
 
 /// learn.py `cmd_status`: read-only, no runner check.
@@ -90,18 +124,6 @@ fn status() -> ExitCode {
         }
         Err(e) => {
             eprintln!("sutdol: status failed: {e}");
-            ExitCode::from(1)
-        }
-    }
-}
-
-/// learn.py `cmd_judge` (verdicts only until slice 07 adds the acting loop).
-fn judge() -> ExitCode {
-    let cfg = sutdol_core::config::Config::from_env();
-    match sutdol_core::judge::run(&cfg) {
-        Ok(_) => ExitCode::SUCCESS,
-        Err(e) => {
-            eprintln!("sutdol: judge failed: {e}");
             ExitCode::from(1)
         }
     }
@@ -123,21 +145,13 @@ fn main() -> ExitCode {
                 eprintln!("sutdol {cmd}: error: {e}\n{USAGE}");
                 return ExitCode::from(2);
             }
-            if cmd == "retain" {
-                return retain(&flags_of(&args[1..]));
+            match cmd {
+                "retain" => single("retain", retain_step(&flags_of(&args[1..]))),
+                "consolidate" => single("consolidate", consolidate_step()),
+                "judge" => single("judge", judge_step()),
+                "run" => run(&flags_of(&args[1..])),
+                _ => status(),
             }
-            if cmd == "consolidate" {
-                return consolidate();
-            }
-            if cmd == "judge" {
-                return judge();
-            }
-            if cmd == "status" {
-                return status();
-            }
-            // Ported one slice at a time; the differential harness turns green per stage.
-            eprintln!("sutdol: {cmd} not implemented");
-            ExitCode::from(2)
         }
         Some(other) => {
             eprintln!("sutdol: unknown argument: {other}\n{USAGE}");

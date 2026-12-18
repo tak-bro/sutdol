@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Differential harness: runs agent-config's learn.py and sutdol on one fixture tree and compares the learn.db rows
 # (sorted logical rows) and recall.json bytes.
-#   scripts/diff-learn.sh <retain|facts|consolidate|recall|judge|act|real|all|self-test>
+#   scripts/diff-learn.sh <retain|facts|consolidate|recall|judge|act|run|real|all|self-test>
 # Last line: "diff-learn <stage>: identical" (exit 0), or the first differing lines and exit 1.
 set -uo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -16,12 +16,12 @@ NOW=2026-11-08T01:00:00Z
 die() { echo "diff-learn $STAGE: $*"; exit 1; }
 
 case $STAGE in
-  retain|facts|consolidate|recall|judge|act|real|all|self-test) ;;
-  *) echo "usage: scripts/diff-learn.sh <retain|facts|consolidate|recall|judge|act|real|all|self-test>"; exit 2 ;;
+  retain|facts|consolidate|recall|judge|act|run|real|all|self-test) ;;
+  *) echo "usage: scripts/diff-learn.sh <retain|facts|consolidate|recall|judge|act|run|real|all|self-test>"; exit 2 ;;
 esac
 
 if [ "$STAGE" = all ]; then
-  for s in retain facts consolidate recall judge act real; do
+  for s in retain facts consolidate recall judge act run real; do
     out=$("$0" "$s") || { echo "$out"; die "stage $s differs"; }
     echo "$out" | tail -n 1
   done
@@ -29,9 +29,33 @@ if [ "$STAGE" = all ]; then
   exit 0
 fi
 
-if [ "$STAGE" = real ]; then   # the fixture tree is not the last 3 real days: a green here would be a false AC-8
-  echo "diff-learn real: not wired yet (slice 08)"
-  exit 1
+if [ "$STAGE" = real ]; then   # AC-8: retain over the real last 3 finished days, read-only, never the real state dir
+  [ -f "$LEARN_PY" ] || die "learn.py not found at $LEARN_PY (set AGENT_CONFIG)"
+  (cd "$ROOT" && cargo build --release -q) || die "cargo build --release failed"
+  RT=$(mktemp -d "${TMPDIR:-/tmp}/diff-learn-real.XXXXXX")
+  trap 'rm -rf "$RT"' EXIT
+  RHOST=$(/usr/sbin/scutil --get LocalHostName 2>/dev/null || hostname -s)
+  RTODAY=$(date -u +%Y-%m-%d)
+  mkdir -p "$RT/repo"
+  printf '%s\n' '#!/bin/sh' 'cat >/dev/null' 'exit 1' >"$RT/fail.sh"
+  for side in a b; do
+    mkdir -p "$RT/$side"
+    if [ "$side" = a ]; then PROG=(python3 "$LEARN_PY"); else PROG=("$ROOT/target/release/sutdol"); fi
+    env CLAUDE_PROJECTS_DIR="${CLAUDE_PROJECTS_DIR:-$HOME/.claude/projects}" LEARN_STATE_DIR="$RT/$side/state" \
+        IMPROVE_STATE_DIR="$RT/$side/si-state" AUTO_HARVEST_STATE_DIR="$RT/$side/ah-state" \
+        IMPROVE_MODEL_CMD="sh $RT/fail.sh" NOTIFY_CMD=true LANE_RUNNER="$RHOST" IMPROVE_REPO="$RT/repo" \
+        "${PROG[@]}" retain --today "$RTODAY" >"$RT/$side/stdout.txt" 2>"$RT/$side/stderr.txt"
+    [ $? -eq 0 ] || { sed -n 1,5p "$RT/$side/stderr.txt"; die "side $side failed"; }
+  done
+  for side in a b; do "$HERE/diff-learn/dump.sh" "$RT/$side/state/learn.db" events days >"$RT/$side.dump"; done
+  n=$(awk '$0=="== events"{on=1;next} /^== /{on=0} on' "$RT/a.dump" | grep -vc '^(no ')
+  [ "$n" -gt 0 ] || die "no events on the real days: nothing was compared"
+  if ! diff "$RT/a.dump" "$RT/b.dump" >"$RT/diff.txt"; then
+    echo "diff-learn real: first differing lines (< python, > sutdol):"; sed -n 1,20p "$RT/diff.txt"; die "differs"
+  fi
+  echo "diff-learn real: $n events"
+  echo "diff-learn real: identical"
+  exit 0
 fi
 
 [ -f "$LEARN_PY" ] || die "learn.py not found at $LEARN_PY (set AGENT_CONFIG)"
@@ -62,7 +86,7 @@ JSON
 printf '%s\n' '{"ops": [{"op": "create", "observation": "", "text": "PR 번호는 gh pr list 로 먼저 확인한다.", "kind": "lesson", "facts": ["{fact:0}"]}]}' >"$T/answer-ops.json"
 # failing model: events only. With no answer file the stub exits 1 on every call, so facts stay empty and `tried`
 # stays 0 on both sides.
-case $STAGE in retain|real|judge|act) rm -f "$T/answer.json" "$T/answer-ops.json" ;; esac
+case $STAGE in retain|real|judge|act|run) rm -f "$T/answer.json" "$T/answer-ops.json" ;; esac
 STUB_OPS_SERIES=
 if [ "$STAGE" = consolidate ] || [ "$STAGE" = recall ]; then
   rm -f "$T/answer-ops.json"
@@ -103,6 +127,9 @@ case $STAGE in
   # promotes/routes (a CI that is red once and one that is always red fail), the second retries (one succeeds, one gives
   # up and notifies), the third finds nothing left to try
   act) STEPS=("arepo" "retain --today $TODAY" "aseed" "judge" "judge" "judge") ;;
+  # run: the act fixtures, then one `run` (retain, consolidate, judge in a row) instead of the separate steps. retain first
+  # only creates the db that aseed needs; the run's own retain finds every day done and retries the facts.
+  run) STEPS=("arepo" "retain --today $TODAY" "aseed" "run --today $TODAY") ;;
 esac
 case $STAGE in
   retain|self-test|real) TABLES=(events days); PRIMARY=events ;;
@@ -111,6 +138,7 @@ case $STAGE in
   recall) TABLES=(events days facts observations evidence history); PRIMARY=observations ;;
   judge) TABLES=(events days facts observations evidence history verdicts); PRIMARY=verdicts ;;
   act) TABLES=(observations evidence history verdicts); PRIMARY=history ;;
+  run) TABLES=(events days facts observations evidence history verdicts); PRIMARY=history ;;
 esac
 
 RECALL_SQL="
@@ -141,7 +169,7 @@ act_env() {
 drive() { # drive <side> <python|sutdol>
   local side=$1 prog=$2 step code
   for step in "${STEPS[@]}"; do
-    if [ "$STAGE" = act ]; then act_env "$side"; fi
+    if [ "$STAGE" = act ] || [ "$STAGE" = run ]; then act_env "$side"; fi
     if [ "$step" = arepo ]; then mkdir -p "$T/$side"; env "${ACT_ENV[@]}" "$HERE/diff-learn/act-repo.sh" "$T/$side" >/dev/null || exit 1; continue; fi
     if [ "$step" = aseed ]; then python3 "$HERE/diff-learn/act-seed.py" "$T/$side/state" || exit 1; continue; fi
     if [ "$step" = sql ]; then sqlite3 "$T/$side/state/learn.db" "$RECALL_SQL" || exit 1; continue; fi
@@ -161,12 +189,12 @@ dump() { "$HERE/diff-learn/dump.sh" "$T/$1/state/learn.db" "${TABLES[@]}"; }
 dump a >"$T/a.dump"
 dump b >"$T/b.dump"
 # recall and judge also compare recall.json bytes and stdout
-if [ "$STAGE" = recall ] || [ "$STAGE" = judge ] || [ "$STAGE" = act ]; then
+if [ "$STAGE" = recall ] || [ "$STAGE" = judge ] || [ "$STAGE" = act ] || [ "$STAGE" = run ]; then
   for s in a b; do { echo "== recall.json"; cat "$T/$s/state/recall.json" 2>/dev/null || echo "(no recall.json)"; } >>"$T/$s.dump"; done
   # both consolidate stdout lines + status stdout
   for s in a b; do { echo "== stdout"; cat "$T/$s/stdout.txt"; } >>"$T/$s.dump"; done
 fi
-if [ "$STAGE" = act ]; then
+if [ "$STAGE" = act ] || [ "$STAGE" = run ]; then
   # what acting left outside learn.db: the stub logs, the promoted commits as the bare repo holds them (the branch is
   # deleted after the merge, the object stays), exposures.jsonl byte for byte after cleanup, shown/ listing
   for s in a b; do
@@ -181,6 +209,9 @@ if [ "$STAGE" = act ]; then
     } >>"$T/$s.dump"
   done
   # the side's own temp dir shows in OS error texts (history reasons, notify): same name on both sides
+  if [ "$STAGE" = run ]; then   # run also reports on stderr (model and runner lines)
+    for s in a b; do { echo "== stderr"; cat "$T/$s/stderr.txt"; } >>"$T/$s.dump"; done
+  fi
   for s in a b; do sed -i.bak "s#$T/$s#<side>#g" "$T/$s.dump"; rm -f "$T/$s.dump.bak"; done
   grep -q '^commit [0-9a-f]\{40\}' "$T/a.dump" || die "no promoted commit from python: the act path was not exercised"
   grep -q 'issue' "$T/a.dump" && grep -q -- '--no-merge' "$T/a.dump" || die "no issue routed by python"
@@ -196,7 +227,7 @@ if [ "$STAGE" = recall ]; then
   grep -q '^== call .*rc=0' "$T/a.dump" || die "hook contract not exercised (no hook call ran)"
 fi
 # prompts the model saw, nonce-normalized
-if [ "$STAGE" != real ] && [ "$STAGE" != retain ] && [ "$STAGE" != judge ] && [ "$STAGE" != act ]; then   # no model call on the compared path before slice 03
+if [ "$STAGE" != real ] && [ "$STAGE" != retain ] && [ "$STAGE" != judge ] && [ "$STAGE" != act ] && [ "$STAGE" != run ]; then   # no model call on the compared path before slice 03
   for s in a b; do { echo "== prompts"; sed -E 's/[0-9a-f]{12}/<nonce>/g' "$T/$s/prompts.jsonl" 2>/dev/null; } >>"$T/$s.dump"; done
 fi
 
