@@ -17,6 +17,7 @@ use rusqlite::{Connection, OptionalExtension};
 use std::collections::HashSet;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -115,6 +116,15 @@ fn fenced(text: &str) -> String {
 }
 
 fn land(cfg: &Config, obs: &Obs) -> Result<String, String> {
+    land_with(cfg, obs, &|_| {})
+}
+
+/// `land`, with a hook run on each attempt right before the rename (tests use it to race a writer).
+///
+/// Compare-and-swap: the temp file is built from what was read, and the rename happens only if MEMORY.md still holds
+/// exactly that; otherwise the insert is redone on the new content (at most `ATTEMPTS` times). After the rename the
+/// marker must be in the file, or the lesson is not reported as landed.
+fn land_with(cfg: &Config, obs: &Obs, before_rename: &dyn Fn(usize)) -> Result<String, String> {
     check_text(obs)?;
     let file = project_memory(cfg, &obs.scope)?;
     let shown = file.display().to_string();
@@ -123,33 +133,60 @@ fn land(cfg: &Config, obs: &Obs) -> Result<String, String> {
         // create_dir, not create_dir_all: project_memory already checked the project dir is a real one
         fs::create_dir(memory).map_err(|e| format!("{}: {e}", memory.display()))?;
     }
-    let mode = fs::symlink_metadata(&file).ok().map(|m| m.permissions());
-    let old = match fs::read_to_string(&file) {
-        Ok(s) => s,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(e) => return Err(format!("{shown}: {e}")),
-    };
-    // already there: success, nothing to write
-    let Some((offset, block)) = add_learned(&old, &obs.text, &obs.id) else {
-        return Ok(shown);
-    };
-    let new = format!("{}{block}{}", &old[..offset], &old[offset..]);
-    let lines = new.lines().count();
-    if lines > MAX_LINES {
-        return Err(format!("memory index over {MAX_LINES} lines ({lines})"));
+    let marker = format!("<!-- obs:{} -->", obs.id);
+    for attempt in 0..ATTEMPTS {
+        let (old, mode) = read_memory(&file)?;
+        let text = old.clone().unwrap_or_default();
+        // already there: success, nothing to write
+        let Some((offset, block)) = add_learned(&text, &obs.text, &obs.id) else {
+            return Ok(shown);
+        };
+        let new = format!("{}{block}{}", &text[..offset], &text[offset..]);
+        let lines = new.lines().count();
+        if lines > MAX_LINES {
+            return Err(format!("memory index over {MAX_LINES} lines ({lines})"));
+        }
+        let tmp = stage(memory, &new, mode).map_err(|e| format!("{shown}: {e}"))?;
+        before_rename(attempt);
+        let now = read_memory(&file).map(|(c, _)| c);
+        if now.as_ref() != Ok(&old) {
+            let _ = fs::remove_file(&tmp);
+            now?;
+            continue;
+        }
+        if let Err(e) = fs::rename(&tmp, &file) {
+            let _ = fs::remove_file(&tmp);
+            return Err(format!("{shown}: {e}"));
+        }
+        let (after, _) = read_memory(&file)?;
+        return if after.is_some_and(|b| b.contains(&marker)) {
+            Ok(shown)
+        } else {
+            Err(format!("{shown}: lesson line missing after the write"))
+        };
     }
-    write_new(memory, &file, &new, mode).map_err(|e| format!("{shown}: {e}"))?;
-    Ok(shown)
+    Err("MEMORY.md kept changing".into())
 }
 
-/// Writes `body` to a fresh `create_new` file in `dir` (so a pre-planted link is never followed), then renames it
-/// onto `target`.
-fn write_new(
-    dir: &Path,
-    target: &Path,
-    body: &str,
-    mode: Option<fs::Permissions>,
-) -> std::io::Result<()> {
+const ATTEMPTS: usize = 3;
+
+/// MEMORY.md as it is now (None when absent) and its permission bits; Err when it is not a regular file.
+fn read_memory(file: &Path) -> Result<(Option<String>, Option<u32>), String> {
+    let shown = file.display();
+    match fs::symlink_metadata(file) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok((None, None)),
+        Err(e) => Err(format!("{shown}: {e}")),
+        Ok(m) if !m.is_file() => Err(format!("MEMORY.md is not a regular file: {shown}")),
+        Ok(m) => {
+            let body = fs::read_to_string(file).map_err(|e| format!("{shown}: {e}"))?;
+            Ok((Some(body), Some(m.permissions().mode() & 0o777)))
+        }
+    }
+}
+
+/// Writes `body` to a fresh `create_new` file in `dir` (so a pre-planted link is never followed), created with the
+/// final mode from the start (the old file's, else 0600) so it is never readable more widely than its target.
+fn stage(dir: &Path, body: &str, mode: Option<u32>) -> std::io::Result<PathBuf> {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
@@ -158,16 +195,21 @@ fn write_new(
         ".MEMORY.md.{}.{nanos}.{seq}.tmp",
         std::process::id()
     ));
-    let mut f = OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+    let mode = mode.unwrap_or(0o600);
+    let mut f = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(mode)
+        .open(&tmp)?;
     let done = f
         .write_all(body.as_bytes())
-        .and_then(|()| mode.map_or(Ok(()), |m| f.set_permissions(m)))
-        .and_then(|()| f.sync_all())
-        .and_then(|()| fs::rename(&tmp, target));
+        // umask only removes bits at creation; this restores the old file's exact mode
+        .and_then(|()| f.set_permissions(fs::Permissions::from_mode(mode)))
+        .and_then(|()| f.sync_all());
     if done.is_err() {
         let _ = fs::remove_file(&tmp);
     }
-    done
+    done.map(|()| tmp)
 }
 
 const GLOBAL_TARGET: &str = "claude/rules/learned.md";
@@ -388,5 +430,46 @@ mod tests {
         assert_eq!(fenced("a"), "```\na\n```");
         assert_eq!(fenced("a ``` b"), "````\na ``` b\n````");
         assert_eq!(fenced("`x`"), "```\n`x`\n```");
+    }
+}
+
+#[cfg(test)]
+mod race_tests {
+    use super::*;
+    use std::cell::Cell;
+    use std::collections::HashMap;
+
+    #[test]
+    fn project_concurrent_change_is_not_lost() {
+        let root = std::env::temp_dir().join(format!("sutdol-race-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let dir = root.join("projects/-Users-x-workspace-alpha");
+        fs::create_dir_all(dir.join("memory")).unwrap();
+        let file = dir.join("memory/MEMORY.md");
+        fs::write(&file, "# Memory\n").unwrap();
+        let m: HashMap<&str, String> = HashMap::from([(
+            "CLAUDE_PROJECTS_DIR",
+            root.join("projects").to_string_lossy().into_owned(),
+        )]);
+        let cfg = Config::from_lookup(|k| m.get(k).cloned());
+        let obs = Obs {
+            id: "obs-r".into(),
+            scope: "project:alpha".into(),
+            text: "alpha runs tests first".into(),
+            kind: "lesson".into(),
+            status: "winner".into(),
+        };
+        let raced = Cell::new(false);
+        let res = land_with(&cfg, &obs, &|_| {
+            if !raced.replace(true) {
+                let mut f = OpenOptions::new().append(true).open(&file).unwrap();
+                f.write_all(b"- written by Claude Code\n").unwrap();
+            }
+        });
+        let body = fs::read_to_string(&file).unwrap();
+        let _ = fs::remove_dir_all(&root);
+        assert!(res.is_ok(), "{res:?}");
+        assert!(body.contains("- written by Claude Code"), "{body}");
+        assert!(body.contains("<!-- obs:obs-r -->"), "{body}");
     }
 }

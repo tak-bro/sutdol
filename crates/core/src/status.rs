@@ -30,6 +30,13 @@ pub fn render(cfg: &Config) -> rusqlite::Result<String> {
     for k in ["active", "candidate", "winner", "promoted", "retired"] {
         parts.push(format!("{k} {}", count(k)?));
     }
+    // M2 states show only once used, so the line stays learn.py's until then
+    for k in ["proposed", "declined"] {
+        let n = count(k)?;
+        if n > 0 {
+            parts.push(format!("{k} {n}"));
+        }
+    }
     let _ = writeln!(out, "observations: {}", parts.join(" · "));
     // `o.id DESC` as the last key pins the tie order Python's SQLite produced on the reference host (ASC differed).
     let mut st = con.prepare(

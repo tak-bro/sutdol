@@ -740,3 +740,34 @@ fn project_keeps_file_mode() {
         0o600
     );
 }
+
+#[test]
+fn project_new_file_is_private() {
+    use std::os::unix::fs::PermissionsExt;
+    let fx = Fx::new();
+    let dir = fx.pdir("-Users-x-workspace-alpha");
+    fx.run("1");
+    let mode = fs::metadata(dir.join("memory/MEMORY.md"))
+        .unwrap()
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(mode, 0o600);
+}
+
+#[test]
+fn project_status_counts_proposed_and_declined_only_when_present() {
+    let fx = Fx::new();
+    let before = sutdol_core::status::render(&fx.cfg("1")).unwrap();
+    assert!(
+        !before.contains("proposed") && !before.contains("declined"),
+        "{before}"
+    );
+    fx.seed("obs-pr", "bash:gh", "lesson", "proposed");
+    fx.seed("obs-dc", "bash:gh", "lesson", "declined");
+    let after = sutdol_core::status::render(&fx.cfg("1")).unwrap();
+    assert!(
+        after.contains("proposed 1") && after.contains("declined 1"),
+        "{after}"
+    );
+}
