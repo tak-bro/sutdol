@@ -24,6 +24,8 @@ OBS = [
     ("obs-m-dup", "skill:dup", "lesson", "winner", "이미 실린 줄", 2),
     ("obs-n-nonl", "skill:nonl", "lesson", "winner", "끝에 개행이 없는 파일", 2),
     ("obs-o-weird", "skill:../x", "lesson", "winner", "이름이 경로인 스킬", 2),
+    # a text starting with "--": python's argparse takes it as the positional (it holds a space); sutdol puts `--` before it
+    ("obs-r-dash", "hook:dash.py", "bug", "active", "--verbose 플래그를 훅이 막는다", 3),
     ("obs-q-local", "skill:local", "lesson", "winner", "로컬에만 있는 스킬", 2),
     ("obs-p-lessonhook", "hook:x.py", "lesson", "winner", "훅 lesson 은 이슈가 되지 않는다", 3),
 ]
