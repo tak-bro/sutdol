@@ -82,6 +82,7 @@ retain 은 Claude Code 말고 Codex CLI·pi 의 세션에서도 실패한 명령
   (`bash`·`guarded_bash` 는 `Bash` 로 번역돼 `bash:<프로그램>` 스코프가 붙는다), `user` 메시지는 사람 턴이다. `system` 은 버린다.
 - 루트가 없으면 읽을 게 없는 것이다(완료로 센다). 파일이나 디렉터리를 못 읽으면 그 날은 열린 채로 남아 다음 run 에 다시 본다 —
   Claude 날도 같이 열려 있다. 깨진 row 는 그 row 만 버린다.
+- 헤드리스 `codex exec` 세션(`originator` 가 `codex_exec`)의 프롬프트는 사람 턴이 아니다(Claude 의 `sdk-cli` 와 같다). Codex·pi 파일은 64 MiB 를 넘으면 건너뛰고(stderr 한 줄) 그 날을 열어 두며, 심링크 `.jsonl` 은 읽지 않는다.
 - 한계: Codex·pi 세션은 관찰을 낳지만 holdout arm 에는 들어가지 않는다 — recall 주입(노출 기록)이 거기에는 없다.
 - differential harness 는 sutdol 쪽을 `SUTDOL_SOURCES=claude` 로 돌린다(learn.py 는 Claude Code 만 읽는다).
 

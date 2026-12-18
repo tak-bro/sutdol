@@ -16,11 +16,21 @@ use std::path::PathBuf;
 
 pub struct Codex {
     root: PathBuf,
+    max_bytes: u64,
 }
 
 impl Codex {
     pub fn new(root: impl Into<PathBuf>) -> Codex {
-        Codex { root: root.into() }
+        Codex {
+            root: root.into(),
+            max_bytes: super::MAX_FILE_BYTES,
+        }
+    }
+
+    /// A different size cap (a bigger file is skipped and keeps its days open); tests use a tiny one.
+    pub fn with_max_bytes(mut self, max_bytes: u64) -> Codex {
+        self.max_bytes = max_bytes;
+        self
     }
 }
 
@@ -55,8 +65,47 @@ fn message_text(v: &Value) -> Option<String> {
         .map(String::from)
 }
 
-fn human_row(ts: &str, uuid: String, text: String) -> Value {
-    json!({"type": "user", "timestamp": ts, "uuid": uuid, "origin": {"kind": "human"}, "message": {"content": text}})
+/// A typed turn. A headless (`codex exec`) session's prompt is a program's, not a person's: it is `isMeta`, which
+/// human turns skip, like Claude Code's headless sessions.
+fn human_row(ts: &str, uuid: String, text: String, headless: bool) -> Value {
+    if headless {
+        json!({"type": "user", "timestamp": ts, "uuid": uuid, "isMeta": true, "message": {"content": text}})
+    } else {
+        json!({"type": "user", "timestamp": ts, "uuid": uuid, "origin": {"kind": "human"}, "message": {"content": text}})
+    }
+}
+
+/// What pass 1 learns about a file before any row is translated.
+struct Header {
+    /// some `item_completed` `UserMessage` exists: the old `user_message` rows duplicate it and are ignored
+    items_have_user: bool,
+    /// the first `session_meta` says `codex exec` (originator `codex_exec` or source `exec`)
+    headless: bool,
+}
+
+fn scan_header(raw: &str) -> Header {
+    let mut h = Header {
+        items_have_user: false,
+        headless: false,
+    };
+    let mut meta_seen = false;
+    for line in raw.split('\n') {
+        let Ok(row) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        let payload = &row["payload"];
+        if !meta_seen && row["type"] == "session_meta" {
+            meta_seen = true;
+            h.headless = payload["originator"] == "codex_exec" || payload["source"] == "exec";
+        }
+        if payload["type"] == "item_completed" && payload["item"]["type"] == "UserMessage" {
+            h.items_have_user = true;
+        }
+        if meta_seen && h.items_have_user {
+            break;
+        }
+    }
+    h
 }
 
 fn agent_row(ts: &str, uuid: String, text: String) -> Value {
@@ -91,17 +140,16 @@ fn command_rows(ts: &str, item: &Value, out: &mut Vec<Value>) -> Option<()> {
 fn translate(raw: &str) -> (String, String) {
     let mut project: Option<String> = None;
     let mut rows: Vec<Value> = Vec::new();
+    let mut text = String::new();
+    // Two line-by-line passes keep only one parsed row alive: pass 1 reads the header facts, pass 2 translates.
     // Newer files carry a typed turn as an item_completed UserMessage; a file that has any ignores the old
     // `user_message` rows, or the same turn would count twice and trip the repeat correction rule.
-    let parsed: Vec<Option<Value>> = raw
-        .split('\n')
-        .map(|l| serde_json::from_str(l).ok())
-        .collect();
-    let items_have_user = parsed.iter().flatten().any(|r| {
-        r["payload"]["item"]["type"] == "UserMessage" && r["payload"]["type"] == "item_completed"
-    });
-    for (n, row) in parsed.into_iter().enumerate() {
-        let Some(row) = row else {
+    let Header {
+        items_have_user,
+        headless,
+    } = scan_header(raw);
+    for (n, line) in raw.split('\n').enumerate() {
+        let Ok(row) = serde_json::from_str::<Value>(line) else {
             continue;
         };
         let (Some(ts), Some(payload)) = (
@@ -129,24 +177,25 @@ fn translate(raw: &str) -> (String, String) {
                         Some("CommandExecution") => {
                             command_rows(ts, item, &mut rows);
                         }
-                        Some("UserMessage") => {
-                            rows.extend(message_text(item).map(|t| human_row(ts, uuid, t)))
-                        }
+                        Some("UserMessage") => rows
+                            .extend(message_text(item).map(|t| human_row(ts, uuid, t, headless))),
                         Some("AgentMessage") => {
                             rows.extend(message_text(item).map(|t| agent_row(ts, uuid, t)))
                         }
                         _ => {}
                     }
                 } else if kind == Some("user_message") && !items_have_user {
-                    rows.extend(message_text(payload).map(|t| human_row(ts, uuid, t)));
+                    rows.extend(message_text(payload).map(|t| human_row(ts, uuid, t, headless)));
                 } else if kind == Some("agent_message") {
                     rows.extend(message_text(payload).map(|t| agent_row(ts, uuid, t)));
                 }
             }
             _ => {}
         }
+        for r in rows.drain(..) {
+            text.push_str(&format!("{r}\n"));
+        }
     }
-    let text = rows.iter().map(|r| format!("{r}\n")).collect();
     (project.unwrap_or_default(), text)
 }
 
@@ -180,7 +229,7 @@ impl TranscriptSource for Codex {
         }
         let mut files = Vec::new();
         jsonl_files(&self.root, true, &mut files, &mut scan.complete);
-        read_sessions(files, days, "codex", translate, &mut scan);
+        read_sessions(files, days, "codex", translate, self.max_bytes, &mut scan);
         Ok(scan)
     }
 }

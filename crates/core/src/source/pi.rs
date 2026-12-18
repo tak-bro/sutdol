@@ -12,11 +12,21 @@ use std::path::PathBuf;
 
 pub struct Pi {
     root: PathBuf,
+    max_bytes: u64,
 }
 
 impl Pi {
     pub fn new(root: impl Into<PathBuf>) -> Pi {
-        Pi { root: root.into() }
+        Pi {
+            root: root.into(),
+            max_bytes: super::MAX_FILE_BYTES,
+        }
+    }
+
+    /// A different size cap (a bigger file is skipped and keeps its days open); tests use a tiny one.
+    pub fn with_max_bytes(mut self, max_bytes: u64) -> Pi {
+        self.max_bytes = max_bytes;
+        self
     }
 }
 
@@ -150,7 +160,7 @@ impl TranscriptSource for Pi {
         for dir in dirs {
             jsonl_files(&dir, false, &mut files, &mut scan.complete);
         }
-        read_sessions(files, days, "pi", translate, &mut scan);
+        read_sessions(files, days, "pi", translate, self.max_bytes, &mut scan);
         Ok(scan)
     }
 }

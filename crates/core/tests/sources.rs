@@ -436,3 +436,63 @@ fn pi_project_scope_equals_the_claude_one() {
     assert!(c[0].scopes.contains("project:alpha") && p[0].scopes.contains("project:alpha"));
     assert_eq!(c[0].project, p[0].project);
 }
+
+// --- headless, size cap, symlinks ---
+
+fn exec_meta(originator: &str) -> String {
+    row(
+        "session_meta",
+        serde_json::json!({"id": "abc", "cwd": "/Users/x/workspace/alpha", "originator": originator, "source": if originator == "codex_exec" { "exec" } else { "cli" }}),
+    )
+}
+
+fn correction_turns(originator: &str) -> Vec<retain::Event> {
+    codex_events(
+        &[
+            exec_meta(originator),
+            message("AgentMessage", "pushed to master"),
+            message("UserMessage", "아니 그거 말고 main 브랜치로"),
+        ],
+        "",
+    )
+}
+
+#[test]
+fn codex_exec_session_has_no_human_turns() {
+    assert!(correction_turns("codex_exec").is_empty());
+}
+
+#[test]
+fn codex_interactive_session_still_has_its_correction() {
+    for o in ["codex-tui", "codex_cli_rs"] {
+        let ev = correction_turns(o);
+        assert_eq!((ev.len(), ev[0].kind), (1, "correction"), "{o}");
+    }
+}
+
+#[test]
+fn codex_oversized_file_is_skipped() {
+    let t = Tmp::new();
+    let file = t.path("codex/2026/11/07/rollout-1.jsonl");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(&file, format!("{}\n{}\n", meta(), command("c1", PUSH, 1))).unwrap();
+    let small = Codex::new(t.path("codex")).with_max_bytes(10);
+    let (ev, complete) = retain::walk_days(&small, &days()).unwrap();
+    assert!(ev.is_empty() && !complete);
+    let (ev, complete) = retain::walk_days(&Codex::new(t.path("codex")), &days()).unwrap();
+    assert!(ev.len() == 1 && complete);
+}
+
+#[cfg(unix)]
+#[test]
+fn composite_symlinked_codex_file_is_skipped() {
+    let t = Tmp::new();
+    let real = t.path("elsewhere/rollout-1.jsonl");
+    fs::create_dir_all(real.parent().unwrap()).unwrap();
+    fs::write(&real, format!("{}\n{}\n", meta(), command("c1", PUSH, 1))).unwrap();
+    let link = t.path("codex/2026/11/07/rollout-1.jsonl");
+    fs::create_dir_all(link.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let (ev, complete) = retain::walk_days(&Codex::new(t.path("codex")), &days()).unwrap();
+    assert!(ev.is_empty() && complete);
+}

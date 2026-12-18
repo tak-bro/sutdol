@@ -84,6 +84,9 @@ pub(crate) fn project_of(cwd: &str) -> String {
     claude_code::project_name(&encoded)
 }
 
+/// Codex and pi files over this are skipped (the day stays open): a rollout can be tens of MB.
+pub(crate) const MAX_FILE_BYTES: u64 = 64 << 20;
+
 pub(crate) fn err(msg: &str) {
     eprintln!("self-improve: {msg}");
 }
@@ -116,11 +119,12 @@ fn jsonl_files(dir: &Path, recurse: bool, out: &mut Vec<PathBuf>, ok: &mut bool)
     let (mut dirs, mut files) = (Vec::new(), Vec::new());
     for e in entries.flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
+        let symlink = e.file_type().is_ok_and(|t| t.is_symlink());
         if is_dir(&e.path()) {
-            if !e.file_type().is_ok_and(|t| t.is_symlink()) {
+            if !symlink {
                 dirs.push(name);
             }
-        } else if name.ends_with(".jsonl") {
+        } else if name.ends_with(".jsonl") && !symlink {
             files.push(name);
         }
     }
@@ -149,6 +153,7 @@ fn read_sessions(
     days: &BTreeSet<String>,
     prefix: &str,
     translate: fn(&str) -> (String, String),
+    max_bytes: u64,
     scan: &mut Scan,
 ) {
     let oldest = oldest_secs(days);
@@ -160,6 +165,12 @@ fn read_sessions(
                 .map_or_else(|e| -e.duration().as_secs_f64(), |d| d.as_secs_f64());
             if mtime < oldest {
                 return Ok(None);
+            }
+            if m.len() > max_bytes {
+                return Err(std::io::Error::other(format!(
+                    "larger than {} MiB",
+                    max_bytes >> 20
+                )));
             }
             fs::read(&path).map(Some)
         });
