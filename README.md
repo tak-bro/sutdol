@@ -86,6 +86,12 @@ flowchart LR
 5. Winners land where the agent will read them. A project lesson goes into that project's `MEMORY.md`, a skill lesson
    into its `SKILL.md` through a pull request, and a tool lesson into a global rules file through a draft pull request
    that a person merges.
+6. `retain` also keeps the commands each typed turn ran, as program and subcommand only (`gh pr create`, never what
+   you typed; a subcommand only for programs that have them, such as `git` or `cargo`, and for scripts). When the
+   same three steps in a row come back in 3 sessions on 2 days with no slash command or skill behind them, and no
+   installed `SKILL.md` mentions all three (anywhere, in any order), `consolidate` makes them a new-skill candidate.
+   `judge` files it through `LEARN_ISSUE_CMD` with `--no-merge`, one per run. It is never shown to the agent and never
+   lands as a lesson: you read the issue and write the skill. `sutdol retain --rebuild` reads past days again for it.
 
 ## Benchmark
 
@@ -109,7 +115,7 @@ in the text.
 | `sutdol run [--today D] [--days N]` | retain → consolidate → judge. A failing step is reported on stderr and the next one runs (exit 0) |
 | `sutdol retain [--today D] [--days N] [--rebuild]` | transcripts → events and facts (default: the last 3 finished days) |
 | `sutdol consolidate` | facts → lessons, writes `recall.json` |
-| `sutdol judge` | holdout verdicts, lands winners, routes bug and config observations to issues |
+| `sutdol judge` | holdout verdicts, lands winners, routes bug and config observations and new-skill candidates to issues |
 | `sutdol status` | counts and the 20 lessons under test (read-only) |
 | `sutdol hook [--codex]` | the recall hook: JSON payload on stdin, hook output on stdout, never fails a call |
 | `sutdol init` | prints hook settings and a daily schedule for this binary (writes nothing) |
@@ -131,7 +137,8 @@ Every setting is an environment variable, and none is required.
 | `PI_CODING_AGENT_SESSION_DIR` | `~/.pi/agent/sessions` | pi sessions |
 | `SUTDOL_MEMORY` | on | `0` turns off landing in `MEMORY.md` and global rules |
 | `IMPROVE_REPO` (or `AGENT_CONFIG`) | none | checkout where skill lessons and global rules land as pull requests; none = project lessons only |
-| `LEARN_ISSUE_CMD` | `python3 <repo>/claude/tools/issue-graph.py` | command that files a bug or config observation (set it when your `IMPROVE_REPO` has no such script; `sutdol doctor` warns) |
+| `LEARN_ISSUE_CMD` | `python3 <repo>/claude/tools/issue-graph.py` | command that files a bug or config observation or a new-skill candidate (set it when your `IMPROVE_REPO` has no such script; `sutdol doctor` warns) |
+| `SUTDOL_SKILL_DIRS` | `~/.claude/skills`, `~/.agents/skills`, `~/.codex/skills`, `~/.pi/agent/skills`, `<IMPROVE_REPO>/agent-skills`, `<IMPROVE_REPO>/claude/skills` | `:`-separated folders whose `SKILL.md` files (three levels deep) already cover a routine: one that names every step is no new-skill candidate |
 | `GH_CMD` · `CI_CMD` · `NOTIFY_CMD` | `gh` · `bash .github/ci/run.sh all` · `hwip notify` | pull requests, the landing repo's CI (set `CI_CMD` when the repo has no `.github/ci/run.sh`; `sutdol doctor` warns), a notification (only logged when the command is missing) |
 | `LANE_RUNNER` | none | run only on the host with this name |
 

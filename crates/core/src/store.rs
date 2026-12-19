@@ -19,6 +19,8 @@ CREATE TABLE IF NOT EXISTS evidence (obs TEXT, fact TEXT, PRIMARY KEY (obs, fact
 CREATE TABLE IF NOT EXISTS history (obs TEXT, at TEXT, text TEXT, status TEXT, reason TEXT);
 CREATE TABLE IF NOT EXISTS verdicts (obs TEXT, at TEXT, n_t INTEGER, k_t INTEGER, n_h INTEGER, k_h INTEGER,
     p_win REAL, p_loss REAL, verdict TEXT);
+CREATE TABLE IF NOT EXISTS workflows (id TEXT PRIMARY KEY, session TEXT, project TEXT, day TEXT, ts TEXT, steps TEXT,
+    covered INTEGER DEFAULT 0);
 ";
 
 /// Opens (creating owner-only) `<state_dir>/learn.db` and applies the schema. Read rows by column name
@@ -84,7 +86,8 @@ mod tests {
                 "facts",
                 "history",
                 "observations",
-                "verdicts"
+                "verdicts",
+                "workflows"
             ]
         );
         connect(&state).unwrap(); // idempotent

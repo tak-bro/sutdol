@@ -41,6 +41,9 @@ pub struct Config {
     pub codex_dir: PathBuf,
     /// PI_CODING_AGENT_SESSION_DIR, else ~/.pi/agent/sessions.
     pub pi_dir: PathBuf,
+    /// SUTDOL_SKILL_DIRS (`:`-separated), else the agents' skill folders under HOME plus the landing checkout's: a
+    /// repeated routine some SKILL.md there already spells out is no new-skill candidate.
+    pub skill_dirs: Vec<PathBuf>,
 }
 
 pub const SOURCE_NAMES: [&str; 3] = ["claude", "codex", "pi"];
@@ -140,6 +143,28 @@ impl Config {
             ),
             pi_dir: set("PI_CODING_AGENT_SESSION_DIR")
                 .map_or_else(|| home.join(".pi/agent/sessions"), PathBuf::from),
+            skill_dirs: match set("SUTDOL_SKILL_DIRS") {
+                Some(v) => v
+                    .split(':')
+                    .filter(|d| !d.is_empty())
+                    .map(PathBuf::from)
+                    .collect(),
+                None => {
+                    let repo = set("IMPROVE_REPO").or_else(|| set("AGENT_CONFIG"));
+                    [
+                        ".claude/skills",
+                        ".agents/skills",
+                        ".codex/skills",
+                        ".pi/agent/skills",
+                    ]
+                    .iter()
+                    .map(|d| home.join(d))
+                    .chain(repo.iter().flat_map(|r| {
+                        ["agent-skills", "claude/skills"].map(|d| PathBuf::from(r).join(d))
+                    }))
+                    .collect()
+                }
+            },
         }
     }
 }
@@ -155,6 +180,25 @@ mod tests {
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .collect();
         Config::from_lookup(|k| m.get(k).cloned())
+    }
+
+    #[test]
+    fn skill_dirs_default_to_home_and_checkout_or_the_list() {
+        let c = cfg(&[("HOME", "/h"), ("IMPROVE_REPO", "/r")]);
+        assert_eq!(
+            c.skill_dirs,
+            [
+                "/h/.claude/skills",
+                "/h/.agents/skills",
+                "/h/.codex/skills",
+                "/h/.pi/agent/skills",
+                "/r/agent-skills",
+                "/r/claude/skills"
+            ]
+            .map(PathBuf::from)
+        );
+        let c = cfg(&[("HOME", "/h"), ("SUTDOL_SKILL_DIRS", "/a::/b")]);
+        assert_eq!(c.skill_dirs, ["/a", "/b"].map(PathBuf::from));
     }
 
     #[test]

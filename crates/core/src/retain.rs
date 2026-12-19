@@ -8,10 +8,10 @@ use crate::human::{HumanTurns, REJECTED, result_text};
 use crate::ids::short_id;
 use crate::model::Model;
 use crate::pyjson::{Style, dumps, py_str, truthy};
-use crate::pystr::{clip, compile, found, strip, sub_str};
+use crate::pystr::{clip, compile, found, lstrip, strip, sub_str};
 use crate::redact::scrub;
 use crate::runner::runner_ok;
-use crate::scopes::{bash_program, scope};
+use crate::scopes::{bash_program, bash_steps, scope};
 use crate::signature::{HOOK, WS, error_line, signature};
 use crate::source::{Pending, TranscriptSource, err, os_message};
 use crate::store::connect;
@@ -27,6 +27,9 @@ const CALL_MAX: usize = 300; // the call it answers
 /// Walk threads: past 8 a 2.3 GB, 13k-transcript walk got no faster and each thread adds its allocator footprint.
 const MAX_WORKERS: usize = 8;
 const QUOTE_MAX: usize = 200;
+/// A typed turn with fewer distinct steps is no routine worth a skill; past the cap a turn is a whole task.
+const STEPS_MIN: usize = 3;
+const STEPS_MAX: usize = 20;
 /// Inputs never stored: file bodies, edits, scripts, prompts. Only the call's shape (path, pattern, skill) is.
 const BODY_KEYS: [&str; 10] = [
     "content",
@@ -43,6 +46,9 @@ const BODY_KEYS: [&str; 10] = [
 
 // keep in sync with scripts/diff-learn.sh (the `real` stage drops the same rows from the learn.py side)
 const REREAD_NOTICE: &str = "unchanged since you read it (same size and mtime) — use that copy";
+
+/// A Code Mode script's shell commands: the text of each `$\`…\`` template.
+static CODE_SHELL: LazyLock<Regex> = LazyLock::new(|| compile(r"\$`([^`]*)`", ""));
 
 static SHELL_ECHO: LazyLock<Regex> = LazyLock::new(|| {
     compile(
@@ -66,6 +72,46 @@ pub struct Event {
     pub text: String,
     pub context: String,
     pub human: i64,
+}
+
+/// One typed turn's routine (`workflows` columns in INSERT order): its distinct steps in first-use order, never what
+/// the person typed. `covered` = the turn was a slash command or called a skill.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Flow {
+    pub id: String,
+    pub session: String,
+    pub project: String,
+    pub day: String,
+    pub ts: String,
+    pub steps: String,
+    pub covered: i64,
+}
+
+/// The typed turn being walked.
+#[derive(Debug)]
+struct OpenTurn {
+    n: usize,
+    day: String,
+    ts: String,
+    steps: Vec<String>,
+    covered: bool,
+}
+
+/// The steps one tool call takes: Bash and Code Mode shell commands by program and subcommand, an MCP tool by name.
+/// Built-in file and search tools are no step — every routine uses them.
+fn call_steps(name: &str, inp: Option<&Value>) -> Vec<String> {
+    let field = |k: &str| inp.and_then(|i| i.get(k)).and_then(Value::as_str);
+    match name {
+        "Bash" => bash_steps(field("command").unwrap_or("")),
+        "REPL" => CODE_SHELL
+            .captures_iter(field("code").unwrap_or(""))
+            .filter_map(Result::ok)
+            .filter_map(|c| c.get(1).map(|m| bash_steps(m.as_str())))
+            .flatten()
+            .collect(),
+        n if n.starts_with("mcp__") => vec![clip(n, 60).to_string()],
+        _ => Vec::new(),
+    }
 }
 
 /// The call a tool result answers, as a short redacted line: a Bash command, else the input's JSON.
@@ -123,6 +169,9 @@ pub struct SessionWalk<'a> {
     last_context: String,
     seen: HashSet<String>,
     pub out: Vec<Event>,
+    turn: Option<OpenTurn>,
+    /// Typed turns with at least STEPS_MIN steps, on the wanted days (complete after `finish`).
+    pub flows: Vec<Flow>,
 }
 
 impl<'a> SessionWalk<'a> {
@@ -138,7 +187,34 @@ impl<'a> SessionWalk<'a> {
             last_context: String::new(),
             seen: HashSet::new(),
             out: Vec::new(),
+            turn: None,
+            flows: Vec::new(),
         }
+    }
+
+    /// Ends the open turn: kept as a flow when it ran a routine on a wanted day.
+    fn close_turn(&mut self) {
+        let Some(turn) = self.turn.take() else {
+            return;
+        };
+        if turn.steps.len() < STEPS_MIN || !self.days.contains(&turn.day) {
+            return;
+        }
+        let steps = turn.steps.join(" → ");
+        self.flows.push(Flow {
+            id: short_id(&[self.session, &turn.n.to_string(), "workflow"]),
+            session: self.session.into(),
+            project: self.project.into(),
+            day: turn.day,
+            ts: turn.ts,
+            steps,
+            covered: i64::from(turn.covered),
+        });
+    }
+
+    /// Call after the last row: closes the last turn.
+    pub fn finish(&mut self) {
+        self.close_turn();
     }
 
     fn skills(&self) -> Vec<Option<String>> {
@@ -213,6 +289,14 @@ impl<'a> SessionWalk<'a> {
                         .insert(id.into(), (name.into(), ctx.clone(), prog));
                 }
                 self.last_context = ctx;
+                if let Some(turn) = self.turn.as_mut() {
+                    turn.covered |= name == "Skill";
+                    for step in call_steps(name, inp) {
+                        if turn.steps.len() < STEPS_MAX && !turn.steps.contains(&step) {
+                            turn.steps.push(step);
+                        }
+                    }
+                }
                 if name == "Skill"
                     && let Some(skill) = inp.and_then(|i| i.get("skill")).and_then(Value::as_str)
                 {
@@ -220,11 +304,23 @@ impl<'a> SessionWalk<'a> {
                 }
             }
         }
+        let humans = self.turns.humans;
         let corrections = self.turns.feed(row);
         if self.turns.command != self.command {
             // a new slash command is a new task
             self.command = self.turns.command.clone();
             self.skill = None;
+        }
+        if self.turns.humans > humans {
+            // a typed message opens the next turn; a slash command's turn is the skill's routine
+            self.close_turn();
+            self.turn = Some(OpenTurn {
+                n: self.turns.humans,
+                day: day.clone(),
+                ts: ts.clone(),
+                steps: Vec::new(),
+                covered: lstrip(&result_text(content)).starts_with("<command-"),
+            });
         }
         if !self.days.contains(&day) {
             return;
@@ -302,6 +398,14 @@ pub fn walk_days(
     source: &dyn TranscriptSource,
     days: &BTreeSet<String>,
 ) -> std::io::Result<(Vec<Event>, bool)> {
+    walk_sessions(source, days).map(|(events, _, complete)| (events, complete))
+}
+
+/// `walk_days` plus each session's typed-turn routines.
+pub fn walk_sessions(
+    source: &dyn TranscriptSource,
+    days: &BTreeSet<String>,
+) -> std::io::Result<(Vec<Event>, Vec<Flow>, bool)> {
     let scan = source.sessions(days)?;
     // Transcripts are walked in parallel, each by one worker; the results go back in listing order, so the events
     // and their order are the same as one walk after another.
@@ -311,7 +415,7 @@ pub fn walk_days(
         .clamp(1, MAX_WORKERS)
         .min(n.max(1));
     let next = AtomicUsize::new(0);
-    let slots: Vec<OnceLock<Option<Vec<Event>>>> = (0..n).map(|_| OnceLock::new()).collect();
+    let slots: Vec<OnceLock<Option<Walked>>> = (0..n).map(|_| OnceLock::new()).collect();
     std::thread::scope(|s| {
         for _ in 0..workers {
             s.spawn(|| {
@@ -325,19 +429,25 @@ pub fn walk_days(
             });
         }
     });
-    let mut events = Vec::new();
+    let (mut events, mut flows) = (Vec::new(), Vec::new());
     let mut complete = scan.complete;
     for slot in slots {
         match slot.into_inner().expect("every transcript is walked") {
-            Some(out) => events.extend(out),
+            Some((out, turns)) => {
+                events.extend(out);
+                flows.extend(turns);
+            }
             None => complete = false,
         }
     }
-    Ok((events, complete))
+    Ok((events, flows, complete))
 }
 
-/// One transcript's events; None when it could not be read (reported once, its partial events dropped).
-fn walk_one(pending: &Pending, days: &BTreeSet<String>) -> Option<Vec<Event>> {
+/// One transcript's events and typed-turn routines.
+type Walked = (Vec<Event>, Vec<Flow>);
+
+/// One transcript's events and flows; None when it could not be read (reported once, its partial rows dropped).
+fn walk_one(pending: &Pending, days: &BTreeSet<String>) -> Option<Walked> {
     let unreadable = |e: std::io::Error| {
         err(&format!(
             "unreadable {} ({})",
@@ -347,14 +457,17 @@ fn walk_one(pending: &Pending, days: &BTreeSet<String>) -> Option<Vec<Event>> {
         None
     };
     let mut session = match pending.open() {
-        Ok(None) => return Some(Vec::new()),
+        Ok(None) => return Some((Vec::new(), Vec::new())),
         Ok(Some(s)) => s,
         Err(e) => return unreadable(e),
     };
     let (id, project) = (session.id.clone(), session.project.clone());
     let mut walk = SessionWalk::new(&id, &project, days);
     match session.each_row(|row| walk.feed(row)) {
-        Ok(()) => Some(walk.out),
+        Ok(()) => {
+            walk.finish();
+            Some((walk.out, walk.flows))
+        }
         Err(e) => unreadable(e),
     }
 }
@@ -406,7 +519,7 @@ pub fn run(
         .collect();
     let mut added = 0;
     if !walk.is_empty() {
-        let (events, complete) = walk_days(source, &walk)?;
+        let (events, flows, complete) = walk_sessions(source, &walk)?;
         let tx = con.transaction()?;
         if rebuild {
             for d in &walk {
@@ -423,6 +536,13 @@ pub fn run(
             if inserted > 0 && done.contains_key(&e.day) {
                 tx.execute("UPDATE days SET facts_done=0 WHERE day=?", [&e.day])?;
             }
+        }
+        for f in &flows {
+            tx.execute(
+                "INSERT OR IGNORE INTO workflows (id, session, project, day, ts, steps, covered) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                rusqlite::params![f.id, f.session, f.project, f.day, f.ts, f.steps, f.covered],
+            )?;
         }
         if complete {
             for d in &walk {

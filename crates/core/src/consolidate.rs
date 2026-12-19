@@ -16,7 +16,8 @@ use crate::store::text_or_none;
 use fancy_regex::Regex;
 use rusqlite::{Connection, OptionalExtension};
 use serde_json::{Value, json};
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::path::Path;
 use std::sync::LazyLock;
 
 const SCOPES_MAX: i64 = 20; // scopes consolidated per run
@@ -26,6 +27,17 @@ const ACTIVE_SESSIONS: i64 = 2; // distinct sessions of evidence before an obser
 const LESSON_MAX: usize = 280;
 const KINDS: [&str; 3] = ["lesson", "bug", "config"];
 const OPS: [&str; 3] = ["create", "update", "delete"];
+/// A routine is this many steps in a row inside one typed turn. Measured on 30 days of one person's transcripts
+/// (4,837 turns): whole turns almost never repeat (1 candidate), windows of three do.
+const ROUTINE_STEPS: usize = 3;
+/// Sessions and distinct days a routine needs before it is a new-skill candidate (parallel sessions of one day are one
+/// sitting, not a habit).
+const ROUTINE_SESSIONS: usize = 3;
+const ROUTINE_DAYS: usize = 2;
+/// New candidates per run: the first run over old transcripts must not open a wall of issues (a daily judge sends one a
+/// day, strongest first; 18 waited in the measured 30 days).
+const ROUTINES_PER_RUN: usize = 1;
+const ARROW: &str = " → ";
 
 const CONSOLIDATE_HEAD: &str = "You keep the learned observations of one scope of a person's coding-agent setup up to date.
 Scope: {scope}
@@ -390,6 +402,124 @@ fn consolidate_batch(
     Ok((changed.len(), true))
 }
 
+/// Every SKILL.md body under the skill folders (three levels deep, links followed), for `routines`.
+pub fn skill_bodies(dirs: &[std::path::PathBuf]) -> Vec<String> {
+    fn walk(dir: &Path, depth: usize, out: &mut Vec<String>) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for e in entries.flatten() {
+            let path = e.path();
+            if path.is_dir() && depth > 0 {
+                walk(&path, depth - 1, out);
+            } else if e.file_name() == "SKILL.md"
+                && let Ok(bytes) = std::fs::read(&path)
+            {
+                out.push(String::from_utf8_lossy(&bytes).into_owned());
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for d in dirs {
+        walk(d, 3, &mut out);
+    }
+    out
+}
+
+/// One routine across the stored turns.
+#[derive(Default)]
+struct Seen {
+    sessions: BTreeSet<String>,
+    days: BTreeSet<String>,
+    projects: BTreeSet<String>,
+    covered: bool,
+}
+
+/// Repeated manual routines -> new `workflow` observations (active), at most ROUTINES_PER_RUN, most sessions first. A
+/// routine is ROUTINE_STEPS steps in a row of one typed turn (`workflows`); it is a candidate once ROUTINE_SESSIONS
+/// sessions on ROUTINE_DAYS days ran it, no slash command or Skill turn ever did, and no SKILL.md names every step.
+/// One routine is one candidate for good (the id is the routine's), and a routine sharing two steps in a row with an
+/// earlier candidate is the same habit seen through another window. Deterministic: no model call.
+pub fn routines(con: &Connection, skills: &[String]) -> rusqlite::Result<usize> {
+    let mut seen: BTreeMap<String, Seen> = BTreeMap::new();
+    let mut stmt = con.prepare("SELECT session, project, day, steps, covered FROM workflows")?;
+    let mut rows = stmt.query([])?;
+    while let Some(r) = rows.next()? {
+        let steps: String = r.get(3)?;
+        let steps: Vec<&str> = steps.split(ARROW).collect();
+        let windows: BTreeSet<String> = steps
+            .windows(ROUTINE_STEPS)
+            .map(|w| w.join(ARROW))
+            .collect();
+        for w in windows {
+            let s = seen.entry(w).or_default();
+            s.sessions.insert(r.get(0)?);
+            s.projects
+                .insert(r.get::<_, Option<String>>(1)?.unwrap_or_default());
+            s.days.insert(r.get(2)?);
+            s.covered |= r.get::<_, i64>(4)? != 0;
+        }
+    }
+    let mut ranked: Vec<(&String, &Seen)> = seen
+        .iter()
+        .filter(|(w, s)| {
+            s.sessions.len() >= ROUTINE_SESSIONS
+                && s.days.len() >= ROUTINE_DAYS
+                && !s.covered
+                && !skills
+                    .iter()
+                    .any(|b| w.split(ARROW).all(|step| b.contains(step)))
+        })
+        .collect();
+    ranked.sort_by(|a, b| {
+        (b.1.sessions.len(), b.1.days.len())
+            .cmp(&(a.1.sessions.len(), a.1.days.len()))
+            .then(a.0.cmp(b.0))
+    });
+    let mut taken: Vec<String> = con
+        .prepare("SELECT text FROM observations WHERE kind = 'workflow'")?
+        .query_map([], |r| r.get::<_, Option<String>>(0))?
+        .collect::<Result<Vec<_>, _>>()?
+        .into_iter()
+        .flatten()
+        .collect();
+    let mut added = 0;
+    for (routine, s) in ranked {
+        if added == ROUTINES_PER_RUN {
+            break;
+        }
+        let steps: Vec<&str> = routine.split(ARROW).collect();
+        if steps
+            .windows(2)
+            .any(|p| taken.iter().any(|t| t.contains(&p.join(ARROW))))
+        {
+            continue;
+        }
+        let text = sanitize(&format!(
+            "스킬로 만든다 — {}개 세션·{}일·{}개 프로젝트에서 스킬 없이 되풀이: {routine}",
+            s.sessions.len(),
+            s.days.len(),
+            s.projects.len()
+        ));
+        if !text.ends_with(routine.as_str()) {
+            continue; // refused or clipped: the issue would not say which routine
+        }
+        let id = short_id(&["workflow", routine]);
+        let now = utc_stamp();
+        let n = con.execute(
+            "INSERT OR IGNORE INTO observations (id, scope, text, kind, status, created, updated) \
+             VALUES (?, ?, ?, 'workflow', 'active', ?, ?)",
+            rusqlite::params![id, format!("workflow:{id}"), text, now, now],
+        )?;
+        if n == 1 {
+            note(con, &id, &text, &"active", "workflow-candidate")?;
+            taken.push(text);
+            added += 1;
+        }
+    }
+    Ok(added)
+}
+
 /// What a consolidate run did.
 #[derive(Debug, PartialEq)]
 pub struct Report {
@@ -397,6 +527,8 @@ pub struct Report {
     pub changed: usize,
     pub failed: usize,
     pub recall: usize,
+    /// New repeated-routine candidates (`routines`).
+    pub workflows: usize,
 }
 
 /// `cmd_consolidate`. `Ok(None)` = this host is not the lane runner (nothing happens).
@@ -421,6 +553,10 @@ pub fn run(cfg: &Config, model: &dyn Model) -> Result<Option<Report>, Box<dyn st
         changed += n;
         failed += usize::from(!ok);
     }
+    let workflows = routines(&con, &skill_bodies(&cfg.skill_dirs))?;
+    if workflows > 0 {
+        println!("consolidate: workflow candidates +{workflows}");
+    }
     let recall = write_recall(&con, cfg)?;
     println!(
         "consolidate: scopes {}, observations changed {changed}, model errors {failed}, recall {recall}",
@@ -431,6 +567,7 @@ pub fn run(cfg: &Config, model: &dyn Model) -> Result<Option<Report>, Box<dyn st
         changed,
         failed,
         recall,
+        workflows,
     }))
 }
 
