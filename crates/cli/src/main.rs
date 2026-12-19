@@ -152,6 +152,8 @@ fn status() -> ExitCode {
 fn hook(args: &[String]) -> ExitCode {
     use std::io::Read;
     let cfg = sutdol_core::config::Config::from_env();
+    // a panic inside the hook is caught and turns into no output; keep the default panic message off the agent's stderr
+    std::panic::set_hook(Box::new(|_| {}));
     let mut stdin = Vec::new();
     if std::io::stdin().read_to_end(&mut stdin).is_ok() {
         let codex = args == ["--codex"];
