@@ -9,6 +9,7 @@ AXIS=${1:-all}
 DOC=docs/agent-contract.md
 GAPS=0
 T=
+PROJECTS=
 trap '[ -n "$T" ] && rm -rf "$T"' EXIT
 ok() { echo "ok   $1 — $2"; }
 gap() { echo "GAP  $1 — $2"; GAPS=$((GAPS + 1)); }
@@ -100,10 +101,11 @@ sandbox() {
   mkdir -p "$T/home"
 }
 
-# Runs sutdol in an empty home: no transcripts, no model, no state. Sets OUT, ERR and CODE.
+# Runs sutdol in an empty home: no model, state in $STATE, Claude Code transcripts in $PROJECTS (a directory that
+# does not exist unless the caller made one). Sets OUT, ERR and CODE.
 call() {
   local out_file=$T/out err_file=$T/err
-  env -i HOME="$T/home" PATH=/usr/bin:/bin LEARN_STATE_DIR="$STATE" CLAUDE_PROJECTS_DIR="$T/none" \
+  env -i HOME="$T/home" PATH=/usr/bin:/bin LEARN_STATE_DIR="$STATE" CLAUDE_PROJECTS_DIR="${PROJECTS:-$T/none}" \
     CODEX_SESSIONS_DIR="$T/none" PI_CODING_AGENT_SESSION_DIR="$T/none" IMPROVE_MODEL_CMD=false \
     "$BIN" "$@" >"$out_file" 2>"$err_file" </dev/null
   CODE=$?
@@ -200,15 +202,23 @@ boundary() {
   else
     gap plain-run "plain run changed (exit $CODE)"
   fi
+  # retain can end without an error and still not have read anything: no transcript directory
+  STATE=$T/b-unread
+  failing strict-unread 1 "" "transcript directory" -- run --strict
+  grep -q '^partial: retain incomplete (days unread ' <<<"$ERR" || gap strict-unread "no partial: line for the unread days"
   STATE=$T/b-state
+  PROJECTS=$T/b-projects
+  mkdir -p "$PROJECTS"
   call run --strict
+  PROJECTS=
   if [ "$CODE" -eq 0 ] && ! grep -q '^partial: ' <<<"$ERR"; then
     ok strict-clean "exit 0, no partial: line"
   else
     gap strict-clean "a clean strict run exits $CODE or prints partial:"
   fi
   passing the_stage_order_does_not_depend_on_the_model model::tests::argv_has_compact_schema_and_no_tools \
-    tests::strict_summary_names_every_stage_and_flags_failures_and_model_errors
+    tests::strict_summary_names_every_stage_and_flags_failures_and_model_errors \
+    strict_run_reports_a_retain_that_did_not_finish
 }
 
 COMMANDS="scan status impact doctor demo init run retain consolidate judge local hook"

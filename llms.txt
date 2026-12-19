@@ -38,7 +38,7 @@ Promotion requires two consecutive recorded wins. Repeating an unchanged verdict
 - `sutdol init`: print hook settings for Claude Code and Codex and a daily schedule
 - `sutdol doctor`: check prerequisites, one ok/warn/fail line each
 - `sutdol run`: retain, consolidate and judge once, always in that order; exits 0 even when a stage failed
-- `sutdol run --strict`: the same, but exit 1 and a `partial:` line when a stage failed or a model call gave no answer
+- `sutdol run --strict`: the same, but exit 1 and a `partial:` line when a stage failed, a model call gave no answer or a transcript could not be read
 - `sutdol retain`, `sutdol consolidate`, `sutdol judge`: one stage alone; exit 1 on failure
 - `sutdol scan`: rank recurring failures in local transcripts; read only
 - `sutdol impact`: recurrence and correction rates, lesson shown vs hidden; read only

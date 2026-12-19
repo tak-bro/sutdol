@@ -59,13 +59,18 @@ retry: same error until the fix, then safe to run again
 - Exit 1 is a failure while running. `sutdol doctor` keeps its `ok|warn|fail` lines on stdout and adds the two
   lines on stderr when a check fails.
 - `fix:` falls back to `sutdol doctor` for an error sutdol does not recognise, and `retry:` then says the cause is
-  unknown instead of promising the same result.
+  unknown instead of promising the same result. Advice that costs something, such as moving `learn.db` aside, is given
+  only for SQLite's own error text, never for a message that merely contains a similar word.
 - `sutdol run` keeps the reference behaviour: it exits 0, prints one `self-improve: <stage> failed: Error: …` line per
   failed stage and runs the next stage anyway.
 - `sutdol run --strict` runs the same way and then tells the caller whether all the work was done. A scheduled agent
-  should call this form. When a stage failed, or finished with model calls that gave no answer, it exits 1 after a
-  line such as `partial: retain ok, consolidate degraded (model errors 2), judge failed`, followed by `fix:` and
-  `retry:`. When several stages failed, `fix:` speaks about the first.
+  should call this form. It exits 1 after a `partial:` line, followed by `fix:` and `retry:`, when a stage
+  - failed (`judge failed`),
+  - finished with model calls that gave no answer (`retain degraded (model errors 1)`), or
+  - could not read every transcript of the window (`retain incomplete (days unread 3)`).
+
+  A full line reads `partial: retain ok, consolidate degraded (model errors 2), judge failed`. When several stages
+  failed, `fix:` speaks about the first.
 - A stage this machine is configured not to run shows as `skipped` on that `partial:` line, so "nothing ran" never
   looks like "all done". The exit code stays 0.
 - `sutdol hook` is the other exception: it runs inside an agent session, so on any input it exits 0 and prints either one

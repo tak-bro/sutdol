@@ -164,7 +164,7 @@ sutdol impact    # 교훈을 본 그룹과 보지 않은 그룹 비교
 | `sutdol local impact` 또는 `sutdol impact` | 교훈별 A/B 결과 조회 |
 | `sutdol doctor` | 모델 모드 실행 환경 점검. 필수 항목에 문제가 있으면 종료 코드 1 |
 | `sutdol run` | 모델 학습 세 단계 실행. 중간에 실패해도 다음 단계로 넘어가므로 종료 코드가 0이어도 표준 오류 확인 |
-| `sutdol run --strict` | 같은 실행이지만 단계가 실패했거나 모델 호출이 답을 못 받았으면 종료 코드 1. `partial:` 줄이 단계별 결과를 알려 줌 |
+| `sutdol run --strict` | 같은 실행이지만 단계가 실패했거나, 모델 호출이 답을 못 받았거나, 트랜스크립트를 읽지 못했으면 종료 코드 1. `partial:` 줄이 단계별 결과를 알려 줌 |
 | `sutdol retain [--rebuild]` | 이벤트와 근거 수집. `--rebuild`는 일일 추출 한도 안에서 수집을 마친 날짜도 다시 처리 |
 | `sutdol consolidate` | 교훈과 `recall.json` 갱신 |
 | `sutdol judge` | 판정 기록, 교훈 반영, 진행 중인 PR 확인, 이슈 등록 |

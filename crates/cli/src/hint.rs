@@ -33,6 +33,14 @@ pub fn model() {
     eprintln!("retry: safe: the next run asks again for every scope that got no answer");
 }
 
+/// After `sutdol run --strict` when retain could not read every transcript of the window.
+pub fn unread() {
+    eprintln!(
+        "fix: a transcript directory is missing or unreadable, so those days stay open: check CLAUDE_PROJECTS_DIR, CODEX_SESSIONS_DIR, PI_CODING_AGENT_SESSION_DIR and SUTDOL_SOURCES (`sutdol doctor` lists what it finds)"
+    );
+    eprintln!("retry: safe: the next run reads the open days again");
+}
+
 /// After `sutdol local` found no transcript directory to read.
 pub fn no_transcripts() {
     eprintln!(
@@ -48,7 +56,9 @@ fn advice(err: &str, state_dir: &Path) -> (String, &'static str) {
             "pass --today as YYYY-MM-DD, a UTC date such as 2026-12-19".into(),
             UNTIL_FIXED,
         )
-    } else if err.contains("not a database") || err.contains("malformed") {
+    // Exact SQLite texts only. This advice costs the caller its lessons, so an error that merely contains
+    // "malformed" (a git or JSON message carried inside another error) must not reach it.
+    } else if err == "file is not a database" || err == "database disk image is malformed" {
         (
             format!(
                 "{dir}/learn.db is not a readable SQLite database: restore it from a backup, or move it aside to start empty (the lessons in it are lost)"
@@ -65,10 +75,7 @@ fn advice(err: &str, state_dir: &Path) -> (String, &'static str) {
             format!("the disk holding {dir} is full or failing: free space, then check the disk"),
             "safe once the disk has space",
         )
-    } else if err.contains("unable to open database")
-        || err.contains("readonly database")
-        || err.contains("Permission denied")
-    {
+    } else if err.contains("unable to open database") || err.contains("readonly database") {
         (
             format!("make {dir} a directory this user can write (LEARN_STATE_DIR sets it)"),
             UNTIL_FIXED,
@@ -102,6 +109,16 @@ mod tests {
         let fix = |e| advice(e, dir).0;
         assert!(fix("Invalid isoformat string: 'nope'").contains("YYYY-MM-DD"));
         assert!(fix("file is not a database").contains("/s/learn.db"));
+        assert!(fix("database disk image is malformed").contains("/s/learn.db"));
+        // the advice that gives up learn.db is for SQLite's own words only, not for text carried inside another error
+        for other in [
+            "git failed: fatal: malformed object name",
+            "push: Permission denied (publickey)",
+            "claude/x: Permission denied (os error 13)",
+        ] {
+            assert!(fix(other).contains("sutdol doctor"), "{other}");
+            assert_eq!(advice(other, dir).1, UNKNOWN, "{other}");
+        }
         assert!(fix("unable to open database file").contains("LEARN_STATE_DIR"));
         assert!(fix("refusing linked local state").contains("symlink"));
         assert!(fix("something new").contains("sutdol doctor"));

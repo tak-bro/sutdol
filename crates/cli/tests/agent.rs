@@ -143,6 +143,7 @@ fn strict_run_exits_one_and_names_each_stage() {
 
     // with nothing wrong, --strict changes neither the exit code nor the output
     let clean = self::root("strict-clean");
+    fs::create_dir_all(clean.join("claude")).unwrap();
     let plain = sutdol(&clean, &["run", "--today", "2026-11-08"]);
     let strict = sutdol(&clean, &["run", "--strict", "--today", "2026-11-08"]);
     assert_eq!(strict.status.code(), Some(0));
@@ -258,4 +259,47 @@ fn help_describes_every_command_and_the_exit_codes() {
     assert!(text(&bare.stdout).starts_with("usage: sutdol [--version | --help]"));
     assert!(!root.join("state").exists(), "--help wrote state");
     fs::remove_dir_all(root).unwrap();
+}
+
+/// retain can end without an error and still not have done its work. `--strict` says so in both cases.
+#[test]
+fn strict_run_reports_a_retain_that_did_not_finish() {
+    // no transcript directory at all: nothing was read, the days stay open
+    let missing = root("strict-unread");
+    let args = ["run", "--strict", "--today", "2026-11-08", "--days", "3"];
+    let out = sutdol(&missing, &args);
+    assert_eq!(out.status.code(), Some(1));
+    let stderr = text(&out.stderr);
+    assert!(
+        stderr.contains("partial: retain incomplete (days unread 3), consolidate ok, judge ok"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("\nfix: a transcript directory is missing or unreadable"));
+    assert!(
+        stderr
+            .trim_end()
+            .ends_with("retry: safe: the next run reads the open days again")
+    );
+    // plain run on the same home: the reference behaviour, exit 0
+    assert_eq!(sutdol(&missing, &args[..1]).status.code(), Some(0));
+
+    // a day with one error event and a model that fails: the events are stored, the facts are not
+    let model_down = root("strict-model");
+    let file = model_down.join("claude/project/c.jsonl");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(
+        file,
+        r#"{"type":"user","timestamp":"2026-11-06T10:02:00Z","message":{"content":[{"type":"tool_result","tool_use_id":"a","is_error":true,"content":"File has been modified since read"}]}}"#,
+    )
+    .unwrap();
+    let out = sutdol(&model_down, &args);
+    assert_eq!(out.status.code(), Some(1));
+    let stderr = text(&out.stderr);
+    assert!(
+        stderr.contains("partial: retain degraded (model errors 1), consolidate ok, judge ok"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("\nfix: the model call failed"));
+    fs::remove_dir_all(missing).unwrap();
+    fs::remove_dir_all(model_down).unwrap();
 }

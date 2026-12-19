@@ -95,6 +95,8 @@ enum Stage {
     Skipped,
     /// The stage finished, but this many model calls gave no usable answer.
     Degraded(usize),
+    /// retain finished, but this many days of the window had transcripts it could not read.
+    Unread(usize),
 }
 
 /// What `run --strict` says about the three stages.
@@ -115,6 +117,7 @@ fn strict_summary(results: &[(&str, Result<Stage, String>)]) -> Summary {
             Ok(Stage::Done) => format!("{name} ok"),
             Ok(Stage::Skipped) => format!("{name} skipped"),
             Ok(Stage::Degraded(n)) => format!("{name} degraded (model errors {n})"),
+            Ok(Stage::Unread(n)) => format!("{name} incomplete (days unread {n})"),
             Err(_) => format!("{name} failed"),
         })
         .collect();
@@ -160,7 +163,12 @@ fn retain_step(flags: &Flags) -> Result<Stage, String> {
         days,
         flags.rebuild,
     )
-    .map(|r| r.map_or(Stage::Skipped, |_| Stage::Done))
+    .map(|r| match r {
+        None => Stage::Skipped,
+        Some(report) if report.unread > 0 => Stage::Unread(report.unread),
+        Some(report) if report.model_failed > 0 => Stage::Degraded(report.model_failed),
+        Some(_) => Stage::Done,
+    })
     .map_err(|e| e.to_string())
 }
 
@@ -225,6 +233,9 @@ fn run(flags: &Flags, strict: bool) -> ExitCode {
     eprintln!("{}", summary.line);
     if !summary.bad {
         return ExitCode::SUCCESS;
+    }
+    if steps.iter().any(|(_, r)| matches!(r, Ok(Stage::Unread(_)))) {
+        hint::unread();
     }
     if steps
         .iter()
@@ -487,6 +498,15 @@ mod tests {
         );
         // model errors alone are enough: the run did not do all its work
         assert!(strict_summary(&degraded[..2]).bad);
+        let unread = [("retain", Ok(Stage::Unread(3)))];
+        assert_eq!(
+            strict_summary(&unread),
+            Summary {
+                line: "partial: retain incomplete (days unread 3)".into(),
+                bad: true,
+                complete: false,
+            }
+        );
     }
 
     #[test]
