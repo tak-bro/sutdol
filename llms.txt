@@ -1,6 +1,6 @@
 # sutdol
 
-> sutdol is a self-improving memory for AI coding agents (Claude Code, Codex CLI, pi). It reads local agent transcripts, turns repeated mistakes and human corrections into one-line lessons, shows each lesson to a treat group of sessions and hides it from a holdout group, and keeps only lessons that a one-sided A/B test shows reduce the mistake. One Rust binary, SQLite state, Apache-2.0.
+> sutdol is a self-improving memory for AI coding agents (Claude Code and Codex CLI; pi sessions are read when present). It reads local agent transcripts, turns repeated mistakes and human corrections into one-line lessons, shows each lesson to a treat group of sessions and hides it from a holdout group, and keeps only lessons that a one-sided A/B test shows reduce the mistake. One Rust binary, SQLite state, Apache-2.0.
 
 ## Docs
 
