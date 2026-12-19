@@ -2,8 +2,15 @@
 name = "sutdol-core"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "Engine behind the sutdol CLI: retain, consolidate and judge lessons from coding-agent transcripts"
+readme = "../../README.md"
+keywords = ["claude-code", "codex", "ai-agent", "memory", "llm"]
+categories = ["development-tools"]
 
 [dependencies]
 rusqlite.workspace = true
