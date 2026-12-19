@@ -8,6 +8,7 @@ pub mod pi;
 use serde_json::Value;
 use std::collections::BTreeSet;
 use std::fs;
+use std::io::{self, BufRead, BufReader};
 use std::path::{Path, PathBuf};
 
 // Accepted gap: Python's json.loads also takes the literals NaN, Infinity, -Infinity and 1E400; serde_json rejects
@@ -17,35 +18,142 @@ use std::path::{Path, PathBuf};
 pub struct Session {
     pub id: String,
     pub project: String,
-    text: String,
+    body: Body,
+}
+
+/// A translated transcript is already text; a Claude Code file is read a line at a time, so memory stays near one
+/// line instead of the file (they reach hundreds of MB).
+enum Body {
+    Text(String),
+    File(fs::File),
+}
+
+/// One line -> its row when it is a JSON object (self-improve.py `jsonl_dicts` skips the rest).
+fn object_row(line: &str) -> Option<Value> {
+    serde_json::from_str::<Value>(line)
+        .ok()
+        .filter(Value::is_object)
+}
+
+/// Feed `f` each line of `reader` decoded on its own (lossy), split where `is_end` holds, the last one included even
+/// when empty — `str::split` on the decoded file, without holding the file. `f` returning false stops the read.
+/// Splitting on ASCII bytes decodes exactly like the whole file decoded first: an ASCII byte is never inside a UTF-8
+/// sequence, so a broken sequence ends at the line end either way.
+pub(crate) fn each_line(
+    reader: impl io::Read,
+    is_end: fn(u8) -> bool,
+    mut f: impl FnMut(&str) -> bool,
+) -> io::Result<()> {
+    let mut reader = BufReader::with_capacity(1 << 16, reader);
+    let mut line = Vec::new();
+    loop {
+        let chunk = reader.fill_buf()?;
+        if chunk.is_empty() {
+            break;
+        }
+        match chunk.iter().position(|b| is_end(*b)) {
+            Some(end) => {
+                line.extend_from_slice(&chunk[..end]);
+                reader.consume(end + 1);
+                if !f(&String::from_utf8_lossy(&line)) {
+                    return Ok(());
+                }
+                line.clear();
+            }
+            None => {
+                let n = chunk.len();
+                line.extend_from_slice(chunk);
+                reader.consume(n);
+            }
+        }
+    }
+    f(&String::from_utf8_lossy(&line));
+    Ok(())
 }
 
 impl Session {
     /// `text` is the transcript already decoded, one JSON row per line (a Claude Code `.jsonl`).
     pub fn new(id: String, project: String, text: String) -> Session {
-        Session { id, project, text }
+        Session {
+            id,
+            project,
+            body: Body::Text(text),
+        }
+    }
+
+    /// A transcript file read lazily by `each_row`.
+    pub(crate) fn file(id: String, project: String, file: fs::File) -> Session {
+        Session {
+            id,
+            project,
+            body: Body::File(file),
+        }
     }
 
     /// Port of self-improve.py `jsonl_dicts`: a line that is not JSON or not an object is skipped. Lines split like
-    /// Python's universal newlines (\n, \r\n, lone \r). Rows are parsed one at a time to keep memory near file size.
-    pub fn rows(&self) -> impl Iterator<Item = Value> + '_ {
-        self.text
-            .split(['\n', '\r'])
-            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-            .filter(Value::is_object)
+    /// Python's universal newlines (\n, \r\n, lone \r). A file is split on the \n and \r bytes and each line decoded
+    /// on its own: an ASCII byte never sits inside a UTF-8 sequence, so this decodes exactly like the whole file
+    /// decoded first. An Err is a read that failed part way; the caller drops what the session gave.
+    pub fn each_row(&mut self, mut f: impl FnMut(&Value)) -> io::Result<()> {
+        match &mut self.body {
+            Body::Text(text) => {
+                text.split(['\n', '\r'])
+                    .filter_map(object_row)
+                    .for_each(|r| f(&r));
+                Ok(())
+            }
+            Body::File(file) => each_line(
+                file,
+                |b| matches!(b, b'\n' | b'\r'),
+                |line| {
+                    if let Some(row) = object_row(line) {
+                        f(&row);
+                    }
+                    true
+                },
+            ),
+        }
     }
 }
 
-/// What a scan found. `complete` = every transcript could be read (an unreadable one or a missing root clears it):
-/// an incomplete scan never marks a day done, an empty complete one does.
+/// How a pending transcript is read: `Ok(None)` = it cannot hold a wanted day (older than the oldest one).
+type Open = Box<dyn Fn(&Path) -> io::Result<Option<Session>> + Send + Sync>;
+
+/// One transcript, listed but not read yet: retain opens it when the walk reaches it, so only the transcripts being
+/// walked are in memory.
+pub struct Pending {
+    pub path: PathBuf,
+    open: Open,
+}
+
+impl Pending {
+    pub(crate) fn new(path: PathBuf, open: Open) -> Pending {
+        Pending { path, open }
+    }
+
+    pub fn open(&self) -> io::Result<Option<Session>> {
+        (self.open)(&self.path)
+    }
+}
+
+/// What a scan found. `complete` = every listing could be read (an unreadable directory or a missing root clears
+/// it; an unreadable transcript clears it when the walk opens it): an incomplete scan never marks a day done, an
+/// empty complete one does.
 pub struct Scan {
-    pub sessions: Vec<Session>,
+    pub sessions: Vec<Pending>,
     pub complete: bool,
 }
 
 pub trait TranscriptSource {
     /// An Err ends the run with nothing written (Python's `os.listdir(root)` failing). Every transcript that may hold one of `days` (YYYY-MM-DD, UTC), in the order retain must feed them.
     fn sessions(&self, days: &BTreeSet<String>) -> std::io::Result<Scan>;
+}
+
+/// The file's modification time in seconds since the epoch (negative before it).
+pub(crate) fn mtime_secs(m: &fs::Metadata) -> io::Result<f64> {
+    Ok(m.modified()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or_else(|e| -e.duration().as_secs_f64(), |d| d.as_secs_f64()))
 }
 
 /// Several sources behind one: sessions in the given order, complete only when every source is.
@@ -146,54 +254,42 @@ fn oldest_secs(days: &BTreeSet<String>) -> f64 {
         .map_or(0.0, |n| n as f64 * 86400.0)
 }
 
-/// Read every file at least as new as the oldest wanted day into a session `<prefix>-<stem>` ; `translate` turns the raw
-/// text into the session's project and Claude Code shaped rows.
+/// List every `.jsonl` as a pending session `<prefix>-<stem>`: opening it reads a file at least as new as the oldest
+/// wanted day (a bigger one than `max_bytes` is an error) and `translate` turns the file into the session's project
+/// and Claude Code shaped rows.
 fn read_sessions(
     files: Vec<PathBuf>,
     days: &BTreeSet<String>,
-    prefix: &str,
-    translate: fn(&str) -> (String, String),
+    prefix: &'static str,
+    translate: fn(&Path) -> io::Result<(String, String)>,
     max_bytes: u64,
     scan: &mut Scan,
 ) {
     let oldest = oldest_secs(days);
     for path in files {
-        let read = fs::metadata(&path).and_then(|m| {
-            let mtime = m
-                .modified()?
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or_else(|e| -e.duration().as_secs_f64(), |d| d.as_secs_f64());
-            if mtime < oldest {
+        let open: Open = Box::new(move |path: &Path| {
+            let m = fs::metadata(path)?;
+            if mtime_secs(&m)? < oldest {
                 return Ok(None);
             }
             if m.len() > max_bytes {
-                return Err(std::io::Error::other(format!(
+                return Err(io::Error::other(format!(
                     "larger than {} MiB",
                     max_bytes >> 20
                 )));
             }
-            fs::read(&path).map(Some)
+            let (project, text) = translate(path)?;
+            let stem = path
+                .file_stem()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            Ok(Some(Session::new(
+                format!("{prefix}-{stem}"),
+                project,
+                text,
+            )))
         });
-        match read {
-            Ok(None) => {}
-            Ok(Some(bytes)) => {
-                let stem = path
-                    .file_stem()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_default();
-                let (project, text) = translate(&String::from_utf8_lossy(&bytes));
-                scan.sessions
-                    .push(Session::new(format!("{prefix}-{stem}"), project, text));
-            }
-            Err(e) => {
-                err(&format!(
-                    "unreadable {} ({})",
-                    path.display(),
-                    os_message(&e)
-                ));
-                scan.complete = false;
-            }
-        }
+        scan.sessions.push(Pending::new(path, open));
     }
 }
 
@@ -205,9 +301,56 @@ mod tests {
     fn rows_skip_non_objects_and_bad_lines_and_split_like_python() {
         // python3 list(jsonl_dicts) on the same bytes: 3 dicts (the lone \r also ends a line)
         let text = "{\"a\": 1}\r\nnot json\n[1]\n\n{\"b\": \"한\"}\r{\"c\": null}\n";
-        let s = Session::new("s".into(), "p".into(), text.into());
-        let rows: Vec<Value> = s.rows().collect();
+        let mut s = Session::new("s".into(), "p".into(), text.into());
+        let mut rows: Vec<Value> = Vec::new();
+        s.each_row(|r| rows.push(r.clone())).unwrap();
         assert_eq!(rows.len(), 3);
         assert_eq!(rows[1]["b"], "한");
+    }
+
+    fn rows_of(mut s: Session) -> Vec<Value> {
+        let mut rows = Vec::new();
+        s.each_row(|r| rows.push(r.clone())).unwrap();
+        rows
+    }
+
+    /// Property: a file read a line at a time gives the rows of the whole file decoded first, for any mix of JSON
+    /// rows, \r\n, lone \r, a missing last newline and UTF-8 cut or broken around the line ends.
+    #[test]
+    fn file_rows_equal_whole_text_rows() {
+        let parts: [&[u8]; 10] = [
+            b"{\"a\": 1}",
+            b"{\"k\": \"\xed\x95\x9c\"}",
+            b"{\"k\": \"\xed\x95\"}",
+            b"\xed",
+            b"\x95\x9c",
+            b"\n",
+            b"\r",
+            b"\r\n",
+            b"[1]",
+            b"not json",
+        ];
+        let dir = std::env::temp_dir().join(format!("sutdol-rows-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let mut seed: u64 = 0x5eed;
+        for case in 0..500 {
+            let mut bytes = Vec::new();
+            for _ in 0..(case % 23) {
+                seed = seed
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                bytes.extend_from_slice(parts[(seed >> 33) as usize % parts.len()]);
+            }
+            let path = dir.join("t.jsonl");
+            fs::write(&path, &bytes).unwrap();
+            let file = Session::file("s".into(), "p".into(), fs::File::open(&path).unwrap());
+            let text = Session::new(
+                "s".into(),
+                "p".into(),
+                String::from_utf8_lossy(&bytes).into_owned(),
+            );
+            assert_eq!(rows_of(file), rows_of(text), "case {case}: {bytes:?}");
+        }
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

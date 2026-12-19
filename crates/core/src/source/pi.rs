@@ -94,6 +94,11 @@ fn message_row(ts: &str, uuid: &str, m: &Value) -> Option<Value> {
     }
 }
 
+/// `translate` over a session file (pi sessions are small: read whole).
+fn translate_file(path: &std::path::Path) -> io::Result<(String, String)> {
+    Ok(translate(&String::from_utf8_lossy(&fs::read(path)?)))
+}
+
 /// Raw pi session text -> (project from the header cwd, Claude Code shaped rows one per line). A malformed row is
 /// skipped.
 fn translate(raw: &str) -> (String, String) {
@@ -160,7 +165,7 @@ impl TranscriptSource for Pi {
         for dir in dirs {
             jsonl_files(&dir, false, &mut files, &mut scan.complete);
         }
-        read_sessions(files, days, "pi", translate, self.max_bytes, &mut scan);
+        read_sessions(files, days, "pi", translate_file, self.max_bytes, &mut scan);
         Ok(scan)
     }
 }

@@ -13,7 +13,7 @@ use crate::redact::scrub;
 use crate::runner::runner_ok;
 use crate::scopes::{bash_program, scope};
 use crate::signature::{HOOK, WS, error_line, signature};
-use crate::source::TranscriptSource;
+use crate::source::{Pending, TranscriptSource, err, os_message};
 use crate::store::connect;
 use fancy_regex::Regex;
 use rusqlite::OptionalExtension;
@@ -288,14 +288,37 @@ pub fn walk_days(
 ) -> std::io::Result<(Vec<Event>, bool)> {
     let scan = source.sessions(days)?;
     let mut events = Vec::new();
-    for session in &scan.sessions {
-        let mut walk = SessionWalk::new(&session.id, &session.project, days);
-        for row in session.rows() {
-            walk.feed(&row);
+    let mut complete = scan.complete;
+    for pending in &scan.sessions {
+        match walk_one(pending, days) {
+            Some(out) => events.extend(out),
+            None => complete = false,
         }
-        events.extend(walk.out);
     }
-    Ok((events, scan.complete))
+    Ok((events, complete))
+}
+
+/// One transcript's events; None when it could not be read (reported once, its partial events dropped).
+fn walk_one(pending: &Pending, days: &BTreeSet<String>) -> Option<Vec<Event>> {
+    let unreadable = |e: std::io::Error| {
+        err(&format!(
+            "unreadable {} ({})",
+            pending.path.display(),
+            os_message(&e)
+        ));
+        None
+    };
+    let mut session = match pending.open() {
+        Ok(None) => return Some(Vec::new()),
+        Ok(Some(s)) => s,
+        Err(e) => return unreadable(e),
+    };
+    let (id, project) = (session.id.clone(), session.project.clone());
+    let mut walk = SessionWalk::new(&id, &project, days);
+    match session.each_row(|row| walk.feed(row)) {
+        Ok(()) => Some(walk.out),
+        Err(e) => unreadable(e),
+    }
 }
 
 /// `[today - k days for k in range(n, 0, -1)]`: the finished days, oldest first, today excluded.
@@ -404,6 +427,54 @@ pub fn run(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// A source with one good transcript and one that opens but fails on the first read (a directory handle).
+    struct Failing(std::path::PathBuf, std::path::PathBuf);
+
+    impl TranscriptSource for Failing {
+        fn sessions(&self, _: &BTreeSet<String>) -> std::io::Result<crate::source::Scan> {
+            let open = |path: &std::path::Path| {
+                let file = std::fs::File::open(path)?;
+                Ok(Some(crate::source::Session::file(
+                    "s".into(),
+                    "p".into(),
+                    file,
+                )))
+            };
+            Ok(crate::source::Scan {
+                sessions: vec![
+                    Pending::new(self.0.clone(), Box::new(open)),
+                    Pending::new(self.1.clone(), Box::new(open)),
+                ],
+                complete: true,
+            })
+        }
+    }
+
+    #[test]
+    fn a_transcript_failing_mid_read_gives_no_events_and_keeps_the_day_open() {
+        let dir = std::env::temp_dir().join(format!("sutdol-midread-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("broken.jsonl")).unwrap();
+        let good = dir.join("good.jsonl");
+        let call = json!({"type": "assistant", "timestamp": "2026-11-07T01:00:00Z", "uuid": "a1", "message": {"content": [
+            {"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "gh pr list"}}]}});
+        let result = json!({"type": "user", "timestamp": "2026-11-07T01:00:01Z", "uuid": "u1", "message": {"content": [
+            {"type": "tool_result", "tool_use_id": "t1", "is_error": true, "content": "Exit code 1\nboom"}]}});
+        std::fs::write(&good, format!("{call}\n{result}\n")).unwrap();
+        let days: BTreeSet<String> = ["2026-11-07".to_string()].into();
+        let (alone, ok) = walk_days(&Failing(good.clone(), good.clone()), &days).unwrap();
+        assert!(ok);
+        assert!(!alone.is_empty(), "the good transcript gives an event");
+        let (events, complete) =
+            walk_days(&Failing(good, dir.join("broken.jsonl")), &days).unwrap();
+        assert!(!complete, "a failed read keeps the day open");
+        assert_eq!(
+            events.len(),
+            alone.len() / 2,
+            "only the good transcript's events"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     // Expected values: python3 learn.call_context / SessionWalk (agent-config 83eeea20) on the same rows.
     #[test]
