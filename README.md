@@ -17,6 +17,11 @@ The name is Korean for whetstone (숫돌).
 
 [한국어](README.ko.md)
 
+![sutdol demo: doctor, then the hook adding a lesson in one session and holding it back in another](docs/assets/demo.gif)
+
+A fresh install with one hand-written lesson: session A gets the note, session B is in the holdout group, and both
+exposures are logged for the judge.
+
 ## What your agent sees
 
 When you send a prompt, or the agent is about to make a matching tool call, `sutdol hook` adds a short note to the

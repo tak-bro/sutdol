@@ -16,6 +16,11 @@ sutdol 은 AI 코딩 에이전트를 위한 스스로 개선하는 메모리다.
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![MSRV 1.89](https://img.shields.io/badge/rust-1.89%2B-orange.svg)](Cargo.toml)
 
+![sutdol 데모: doctor, 한 세션에는 훅이 교훈을 붙이고 다른 세션에서는 숨기는 장면](docs/assets/demo.gif)
+
+손으로 쓴 교훈 하나만 넣은 새 설치다. 세션 A 에는 메모가 붙고, 세션 B 는 holdout 그룹이라 아무것도 보이지 않는다. 두 노출은
+모두 판정용으로 기록된다.
+
 ## 에이전트가 보는 것
 
 프롬프트를 보내거나 에이전트가 해당 도구를 부르기 직전에 `sutdol hook` 이 에이전트 컨텍스트에 짧은 메모를 붙인다. 아래 교훈
