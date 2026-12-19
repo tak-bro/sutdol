@@ -2,7 +2,8 @@
 # Open-source readiness scorecard: one line per axis ("<axis>: ok — …" or "<axis>: gap — …"), last line gaps=<n>.
 #   scripts/oss-score.sh [--axis <name>]...      (no --axis: every axis, in the order below)
 # Perf axes need the frozen snapshot of scripts/bench.sh; parity also needs the base binary SUTDOL_BENCH_BASE
-# (default ~/.cache/sutdol-bench/sutdol-base). Privacy reads extra patterns, one ERE per line, from
+# (default ~/.cache/sutdol-bench/sutdol-base) and compares the tables the base has: a table only the new build has is a
+# feature, named in the line, not a parity break. Privacy reads extra patterns, one ERE per line, from
 # SUTDOL_PRIVATE_PATTERNS (default ~/.config/sutdol/private-patterns) on top of the generic ones.
 set -uo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -43,8 +44,9 @@ bench() {   # one 3-run bench per scorecard; the last run's state stays for pari
 snap_key() { local snap=${SUTDOL_BENCH_SNAP:-$HOME/.cache/sutdol-bench/snap}
   { cd "$snap" && pwd -P && find . -type f -name '*.jsonl' -exec stat -f '%N %z %m' {} + | sort; } | shasum | cut -c1-12; }
 field() { echo "$BENCH" | grep -o "$1=[0-9.]*" | cut -d= -f2; }
-dump() { local db=$1/state/learn.db t
-  for t in $(sqlite3 "$db" "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name"); do
+tables() { sqlite3 "$1" "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name"; }
+dump() { local db=$1/state/learn.db t; shift   # dump <state dir> [table]... — no tables named: all of them
+  for t in ${*:-$(tables "$db")}; do
     echo "== $t"; sqlite3 -quote "$db" "SELECT * FROM $t ORDER BY $(sqlite3 "$db" "SELECT group_concat(name, ', ') FROM pragma_table_info('$t')")"
   done; }
 
@@ -73,8 +75,10 @@ axis() {
       if [ ! -s "$cache" ]; then
         scripts/bench.sh --bin "$base" --runs 1 --keep "$T/base" >/dev/null 2>"$T/base.err" && dump "$T/base" >"$cache.tmp" && mv "$cache.tmp" "$cache"
       fi
-      dump "$T/new" >"$T/new.dump"
-      if [ -s "$cache" ] && cmp -s "$cache" "$T/new.dump"; then ok "$1" "learn.db rows identical to base ($(grep -vc '^==' "$cache") rows)"
+      local had added; had=$(grep '^== ' "$cache" 2>/dev/null | cut -c4-)
+      added=$(tables "$T/new/state/learn.db" | grep -vxF -f <(printf '%s\n' "$had") | paste -sd, -)
+      dump "$T/new" $had >"$T/new.dump"
+      if [ -s "$cache" ] && cmp -s "$cache" "$T/new.dump"; then ok "$1" "learn.db rows identical to base ($(grep -vc '^==' "$cache") rows)${added:+ · new tables not compared: $added}"
       else gap "$1" "learn.db rows differ from base: $(diff "$cache" "$T/new.dump" 2>&1 | head -2 | tr '\n' ' ')"; fi ;;
     license)
       if grep -q 'Apache License' LICENSE 2>/dev/null && grep -q 'Version 2.0' LICENSE &&
