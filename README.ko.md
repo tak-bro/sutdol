@@ -1,11 +1,13 @@
 # 숫돌(sutdol) · Claude Code와 Codex CLI를 위한 A/B 테스트 기반 메모리
 
+[![합성 예시 두 건 모두 교훈을 보여주자 20세션 중 실수가 반복된 세션이 10개에서 2개로 줄었습니다. 사용자 개입은 win에서 1개로 유지됐고 guard에서 9개로 늘었습니다.](docs/assets/demo.ko.svg)](#결과-읽는-법)
+
 [![CI](https://github.com/tak-bro/sutdol/actions/workflows/ci.yml/badge.svg)](https://github.com/tak-bro/sutdol/actions/workflows/ci.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![Rust 1.89+](https://img.shields.io/badge/rust-1.89%2B-orange.svg)](Cargo.toml)
 [English](README.md)
 
-**에이전트에게 “수정하기 전에 파일을 다시 읽어”라고 알려주면 같은 실수가 줄어들까요?**
+**두 예시 모두 같은 실수가 반복된 세션은 20개 중 10개에서 2개로 줄었습니다.** 하지만 두 번째 예시에서는 사용자가 개입한 세션이 1개에서 9개로 늘었습니다.
 
 숫돌은 코딩 에이전트의 세션 기록에서 반복되는 실수를 찾습니다. 같은 상황이 다시 오면 일부 세션에만 짧은 교훈을 보여줍니다.
 그런 다음 두 그룹에서 실수가 얼마나 자주 반복됐는지, 사용자가 개입한 세션의 비율은 어땠는지 비교합니다.

@@ -1,11 +1,13 @@
 # sutdol · A/B-tested memory for Claude Code and Codex CLI
 
+[![In two simulated trials, reminders cut repeat mistakes from 10 to 2 per 20 sessions. Human corrections stayed at 1 for win but rose to 9 for guard.](docs/assets/demo.svg)](#reading-the-results)
+
 [![CI](https://github.com/tak-bro/sutdol/actions/workflows/ci.yml/badge.svg)](https://github.com/tak-bro/sutdol/actions/workflows/ci.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![Rust 1.89+](https://img.shields.io/badge/rust-1.89%2B-orange.svg)](Cargo.toml)
 [한국어](README.ko.md)
 
-**Does “read the file again before editing” actually prevent failed edits?**
+**In both examples, the same mistake recurred in 2 of 20 sessions, down from 10.** In the second, you had to step in during 9 sessions instead of 1.
 
 sutdol is a self-improving memory for coding agents. It finds recurring failures in your session history,
 shows a reminder in some sessions and compares how often the same failure recurs with and without that reminder.
