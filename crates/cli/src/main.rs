@@ -1,6 +1,8 @@
+mod scan;
+
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: sutdol [--version | --help]\n       sutdol demo               (offline A/B examples)\n       sutdol retain [--today YYYY-MM-DD] [--days N] [--rebuild]\n       sutdol consolidate | judge | status\n       sutdol run [--today YYYY-MM-DD] [--days N]\n       sutdol hook [--codex]      (an agent hook: JSON payload on stdin)\n       sutdol init | doctor       (what to paste where; what is missing)";
+const USAGE: &str = "usage: sutdol [--version | --help]\n       sutdol scan [--today YYYY-MM-DD] [--days N] [--details | --rules]\n       sutdol demo               (offline A/B examples)\n       sutdol retain [--today YYYY-MM-DD] [--days N] [--rebuild]\n       sutdol consolidate | judge | status\n       sutdol run [--today YYYY-MM-DD] [--days N]\n       sutdol hook [--codex]      (an agent hook: JSON payload on stdin)\n       sutdol init | doctor       (what to paste where; what is missing)";
 
 /// learn.py's flags (`--today`, `--days`, `--rebuild`), parsed like its argparse.
 #[derive(Debug, Default, Clone, PartialEq)]
@@ -11,7 +13,7 @@ struct Flags {
 }
 
 fn parse_flags(cmd: &str, args: &[String]) -> Result<Flags, String> {
-    let takes_range = matches!(cmd, "retain" | "run");
+    let takes_range = matches!(cmd, "retain" | "run" | "scan");
     let mut flags = Flags::default();
     let mut it = args.iter();
     while let Some(arg) = it.next() {
@@ -200,6 +202,7 @@ fn doctor() -> ExitCode {
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
+        Some("scan") => scan::run(&args[1..]),
         Some("demo") if args.len() == 1 => {
             sutdol_core::judge::demo();
             ExitCode::SUCCESS

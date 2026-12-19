@@ -15,6 +15,32 @@ Claude Code와 Codex CLI 세션에서 실패한 도구 호출과 사용자 교�
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![MSRV 1.89](https://img.shields.io/badge/rust-1.89%2B-orange.svg)](Cargo.toml)
 
+## 내 에이전트는 어떤 실수를 반복하나?
+
+설치 후 `sutdol scan`을 실행한다. 저장소를 복제했다면 `cargo run --release --locked -- scan`으로 실행할 수 있다.
+최근 14일간 완료된 UTC 날짜의 Claude Code·Codex CLI·pi 세션을 로컬에서 읽는다.
+모델과 훅이 필요 없고 DB나 설정에 쓰지 않는다.
+
+```sh
+sutdol scan --days 7      # 오류를 겪은 세션 수 순으로 표시
+sutdol scan --details     # 여러 세션에서 반복된 오류 문구 전체 확인
+sutdol scan --rules       # AGENTS.md 또는 CLAUDE.md용 마크다운 초안 출력
+```
+
+세 에이전트를 함께 검사하는 테스트 예시다.
+
+```text
+  ·····●●  Stale edit · 3 sessions · 2 days · 4 events
+    Re-read the changed file and reconcile concurrent edits before retrying a write.
+```
+
+왼쪽부터 하루씩, 오류가 발생한 날을 ●로 표시한다(최대 31일). 사용자 교정도 직전 행동별로 집계한다.
+세션 수에는 이벤트가 있는 세션만 포함된다. `--days`는 1~365일이며 `--today YYYY-MM-DD` 당일은 제외한다.
+
+서로 다른 세션 두 개 이상에서 같은 내장 패턴이 잡히면 고정된 예방 문구를 제안한다. A/B 검증 전이므로 검토 후 적용한다.
+불완전한 스캔에서는 규칙 출력을 차단한다. 기본 보고서와 규칙은 원문을 싣지 않는다.
+`--details`에는 정규화 후에도 민감한 문구가 남을 수 있고 표준 오류에 로컬 경로가 나올 수 있다.
+
 ## API 키나 세션 기록 없이 써 볼 수 있나?
 
 설치했다면 `sutdol demo`를 실행한다. Rust가 있으면 저장소를 복제한 뒤 아래 명령으로도 실행할 수 있다.
@@ -95,6 +121,7 @@ sutdol status                    # 지금 상태 (읽기 전용)
 | 명령 | 하는 일 |
 |---|---|
 | `sutdol run [--today D] [--days N]` | 세 단계를 순서대로. 한 단계가 실패해도 stderr 에 보고하고 다음 단계로 간다(종료 코드 0) |
+| `sutdol scan` | 세션 기록에서 반복 오류와 사용자 교정을 찾아 예방 규칙 제안 |
 | `sutdol demo` | 합성 데이터로 다섯 가지 판정 예시 확인 |
 | `sutdol retain [--today D] [--days N] [--rebuild]` | 트랜스크립트 → 이벤트(실패한 도구 호출·사람이 친 교정)·사실. `--days` 기본 3. `--rebuild` 는 이미 끝난 날도 다시 읽고 새 이벤트가 있으면 그날 남은 사실 추출 한도(하루 80건) 안에서 추출을 이어 간다 |
 | `sutdol consolidate` | 사실을 관찰(교훈)로 묶고 `recall.json` 을 쓴다 |

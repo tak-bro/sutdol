@@ -16,6 +16,34 @@ The name is Korean for whetstone (숫돌).
 
 [한국어](README.ko.md)
 
+## What does my coding agent keep getting wrong?
+
+Run `sutdol scan` after installation or `cargo run --release --locked -- scan` from a clone.
+It reads your last 14 completed UTC days of Claude Code, Codex CLI and pi sessions locally.
+No model, hooks or database setup required. It writes no state.
+
+```sh
+sutdol scan --days 7         # rank recurring failures by distinct sessions
+sutdol scan --details        # include every repeated, normalized error signature
+sutdol scan --rules          # print suggested Markdown for AGENTS.md or CLAUDE.md
+```
+
+Example from the three-agent test fixture:
+
+```text
+  ·····●●  Stale edit · 3 sessions · 2 days · 4 events
+    Re-read the changed file and reconcile concurrent edits before retrying a write.
+```
+
+Each dot covers a day, oldest first (up to 31 days). A filled dot marks a match. The report also groups
+human corrections by the preceding action. Counts cover sessions with recorded events, not all agent activity.
+
+A rule appears when a built-in error pattern matches at least two different sessions. Review suggestions
+before copying them. They have **not** passed a holdout test. The default report and rules use fixed
+wording. Keep `--details` private because normalized messages can still include sensitive text.
+Diagnostics on stderr can include local paths. Use `--days 1` through `365` and `--today YYYY-MM-DD`
+(exclusive) to replay a window. A scan flagged incomplete withholds rule exports.
+
 ## Can I try sutdol without an API key or session history?
 
 Run `sutdol demo` after installation, or run this from a clone with Rust installed:
@@ -131,6 +159,7 @@ in the text.
 
 | command | what it does |
 |---|---|
+| `sutdol scan [--days N] [--today D] [--details or --rules]` | find recurring errors and suggest preventive rules offline |
 | `sutdol demo` | compare all five outcomes on synthetic sessions offline |
 | `sutdol run [--today D] [--days N]` | retain → consolidate → judge. A failing step is reported on stderr and the next one runs (exit 0) |
 | `sutdol retain [--today D] [--days N] [--rebuild]` | transcripts → events and facts (default: the last 3 finished days) |

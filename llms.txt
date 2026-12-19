@@ -2,6 +2,13 @@
 
 > sutdol is a self-improving memory for AI coding agents (Claude Code and Codex CLI; pi sessions are read when present). It reads local agent transcripts, turns repeated mistakes and human corrections into one-line lessons, shows each lesson to a treat group of sessions and hides it from a holdout group, and keeps only lessons that a one-sided A/B test shows reduce the mistake. Routines repeated without a skill become new-skill issues. One Rust binary, SQLite state, Apache-2.0.
 
+## Which mistakes recur in my own sessions?
+
+Run `sutdol scan` for the last 14 completed UTC days of local transcripts. It needs no model, hooks or database.
+It ranks known error patterns by distinct sessions and groups corrections by preceding action.
+`sutdol scan --rules` prints fixed Markdown suggestions for patterns found in two or more sessions. Review before use.
+These suggestions have not passed A/B testing. `sutdol scan --details` includes all repeated normalized error signatures and may contain sensitive text.
+
 ## How can I test agent memory offline?
 
 Run `sutdol demo` or `cargo run --locked -- demo` from a clone. The demo uses synthetic counts, no transcripts, model or stored state.
