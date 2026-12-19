@@ -1,6 +1,6 @@
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: sutdol [--version | --help]\n       sutdol retain [--today YYYY-MM-DD] [--days N] [--rebuild]\n       sutdol consolidate | judge | status\n       sutdol run [--today YYYY-MM-DD] [--days N]";
+const USAGE: &str = "usage: sutdol [--version | --help]\n       sutdol retain [--today YYYY-MM-DD] [--days N] [--rebuild]\n       sutdol consolidate | judge | status\n       sutdol run [--today YYYY-MM-DD] [--days N]\n       sutdol hook [--codex]      (an agent hook: JSON payload on stdin)";
 
 /// learn.py's flags (`--today`, `--days`, `--rebuild`), parsed like its argparse.
 #[derive(Debug, Default, Clone, PartialEq)]
@@ -148,9 +148,26 @@ fn status() -> ExitCode {
     }
 }
 
+/// `sutdol hook [--codex]`: the recall hook. Always exit 0, with the hook's JSON line or nothing on stdout.
+fn hook(args: &[String]) -> ExitCode {
+    use std::io::Read;
+    let cfg = sutdol_core::config::Config::from_env();
+    let mut stdin = Vec::new();
+    if std::io::stdin().read_to_end(&mut stdin).is_ok() {
+        let codex = args == ["--codex"];
+        let now = sutdol_core::clock::utc_now();
+        let out = sutdol_core::hook::run(&stdin, codex, &cfg.state_dir, &cfg.codex_dir, now);
+        if !out.is_empty() {
+            println!("{out}");
+        }
+    }
+    ExitCode::SUCCESS
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
+        Some("hook") => hook(&args[1..]),
         Some("--version" | "-V") => {
             println!("sutdol {}", sutdol_core::VERSION);
             ExitCode::SUCCESS

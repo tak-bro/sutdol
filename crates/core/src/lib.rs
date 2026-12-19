@@ -8,6 +8,7 @@ pub mod clock;
 pub mod config;
 pub mod consolidate;
 pub mod facts;
+pub mod hook;
 pub mod human;
 pub mod ids;
 pub mod judge;
