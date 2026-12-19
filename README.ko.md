@@ -77,7 +77,7 @@ sutdol status                    # 지금 상태 (읽기 전용)
 | `sutdol run [--today D] [--days N]` | 세 단계를 순서대로. 한 단계가 실패해도 stderr 에 보고하고 다음 단계로 간다(종료 코드 0) |
 | `sutdol retain [--today D] [--days N] [--rebuild]` | 트랜스크립트 → 이벤트(실패한 도구 호출·사람이 친 교정)·사실. `--days` 기본 3. `--rebuild` 는 이미 끝난 날도 다시 읽고 새 이벤트가 있으면 그날 남은 사실 추출 한도(하루 80건) 안에서 추출을 이어 간다 |
 | `sutdol consolidate` | 사실을 관찰(교훈)로 묶고 `recall.json` 을 쓴다 |
-| `sutdol judge` | holdout A/B 판정 → 이긴 교훈 착지 · 버그·설정 관찰은 이슈로 · `proposed` PR 상태 정리 |
+| `sutdol judge` | holdout A/B 판정 → 이긴 교훈 착지 · 버그·설정 관찰과 새 스킬 후보는 이슈로 · `proposed` PR 상태 정리 |
 | `sutdol status` | 이벤트·사실·관찰 수와 판정 중인 교훈 상위 20개 |
 | `sutdol hook [--codex]` | recall 훅. stdin 의 JSON 페이로드 → stdout 의 훅 출력. 어떤 입력에도 호출을 막지 않는다(종료 코드 0) |
 | `sutdol init` | 이 바이너리 경로로 훅 설정·스케줄을 출력한다 |
@@ -114,6 +114,7 @@ observations: active 46 · candidate 99 · winner 0 · promoted 0 · retired 0
    - `skill:<name>` → 그 SKILL.md `## Learned` 에 PR, CI 초록이면 자동 머지 → `promoted`
    - `project:<name>` → 그 프로젝트 `MEMORY.md` `## Learned` 에 바로 씀 → `promoted`
    - `tool:`·`bash:`·`hook:` → `IMPROVE_REPO` 체크아웃의 `claude/rules/learned.md` draft PR(사람이 머지) → `proposed` → 머지되면 `promoted`, 닫으면 `declined`
+6. **새 스킬 후보** — retain 은 사람이 친 턴마다 돈 명령을 프로그램·서브커맨드로만 남긴다(`gh pr create` — 친 글은 남기지 않는다). 같은 세 단계가 연달아 3 세션·2 일에 슬래시 커맨드·스킬 없이 나오고, 설치된 `SKILL.md` 중 세 단계를 다 적은 것이 없으면 consolidate 가 `workflow` 후보로 만든다. judge 는 그것을 `LEARN_ISSUE_CMD` `--no-merge` 로만 보낸다(실행마다 하나). 교훈이 아니라서 hook 에 실리지도 착지하지도 않는다 — 사람이 이슈를 보고 스킬을 만든다. 지난 날짜는 `sutdol retain --rebuild` 로 다시 읽는다.
 
 판정과 착지에는 다음 조건을 적용한다.
 
@@ -168,7 +169,8 @@ LEARN_HOLDOUT_PCT=50 sutdol run   # holdout 비율 (0~90, 기본 30)
 | `CODEX_SESSIONS_DIR` | `$CODEX_HOME/sessions` → `~/.codex/sessions` | Codex 세션 |
 | `PI_CODING_AGENT_SESSION_DIR` | `~/.pi/agent/sessions` | pi 세션 |
 | `SUTDOL_MEMORY` | 켜짐 | `0` 이면 memory 착지 끔 |
-| `LEARN_ISSUE_CMD` | `python3 <IMPROVE_REPO>/claude/tools/issue-graph.py` | 버그·설정 관찰을 이슈로. `IMPROVE_REPO` 에 이 스크립트가 없으면 지정한다(`sutdol doctor` 가 경고) |
+| `LEARN_ISSUE_CMD` | `python3 <IMPROVE_REPO>/claude/tools/issue-graph.py` | 버그·설정 관찰과 새 스킬 후보를 이슈로. `IMPROVE_REPO` 에 이 스크립트가 없으면 지정한다(`sutdol doctor` 가 경고) |
+| `SUTDOL_SKILL_DIRS` | `~/.claude/skills`·`~/.agents/skills`·`~/.codex/skills`·`~/.pi/agent/skills`·`<IMPROVE_REPO>/agent-skills`·`<IMPROVE_REPO>/claude/skills` | `:` 로 나눈 스킬 폴더. 그 아래(3단계까지) `SKILL.md` 가 단계를 다 적은 반복 작업은 새 스킬 후보가 아니다 |
 | `CI_CMD` · `GH_CMD` · `NOTIFY_CMD` | `bash .github/ci/run.sh all` · `gh` · `hwip notify` | 승격 CI(`IMPROVE_REPO` 에 `.github/ci/run.sh` 가 없으면 `CI_CMD` 지정, `sutdol doctor` 가 경고) · GitHub · 알림(명령이 없으면 로그만) |
 | `LANE_RUNNER` | 없음 | 레인 호스트 이름 — 정하면 다른 호스트에서는 retain·consolidate·judge 가 아무것도 하지 않는다. 없으면 어느 호스트든 돈다 |
 

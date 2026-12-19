@@ -24,12 +24,13 @@ static SCRIPT: LazyLock<Regex> =
 static CE: LazyLock<Regex> = LazyLock::new(|| compile(r"[ce]", ""));
 static SUB: LazyLock<Regex> = LazyLock::new(|| compile(r"\A[a-z][a-z0-9-]{0,30}\z", ""));
 
-/// Programs that read, print or glue: they say nothing about which routine a turn ran, and between its steps they would
+/// Programs that read, print, glue or move files: they say nothing about which routine a turn ran, and between its steps they would
 /// split one routine into many signatures.
-const NOISE: [&str; 34] = [
+const NOISE: [&str; 45] = [
     "ls", "cat", "head", "tail", "less", "rg", "grep", "egrep", "find", "fd", "wc", "echo",
     "printf", "pwd", "sed", "awk", "sort", "uniq", "cut", "tr", "jq", "xargs", "sleep", "test",
-    "[", "which", "date", "file", "stat", "tee", "diff", "tree", "false", "read",
+    "[", "which", "date", "file", "stat", "tee", "diff", "tree", "false", "read", "rm", "mkdir",
+    "cp", "mv", "touch", "chmod", "ln", "open", "lsof", "kill", "pkill",
 ];
 /// git subcommands that only look.
 const GIT_READ: [&str; 9] = [
@@ -178,7 +179,8 @@ pub fn bash_steps(cmd: &str) -> Vec<String> {
             .skip_while(|w| KEYWORDS.contains(w) || WRAPPERS.contains(w) || found(&ASSIGN, w))
             .collect();
         let name = bash_program(Some(&rest.join(" ")));
-        if name.is_empty() || NOISE.contains(&name.as_str()) {
+        // an inline interpreter (`python3 -c`, `node -e`, a heredoc) runs code no step can name
+        if name.is_empty() || NOISE.contains(&name.as_str()) || found(&INTERPRETERS, &name) {
             continue;
         }
         // an interpreter running a script names the script; its arguments are not subcommands
@@ -310,10 +312,7 @@ mod tests {
                 "git commit -m \"feat: x\n\n1. one; 2. two\" && gh pr ready 12",
                 vec!["git commit", "gh pr ready"],
             ),
-            (
-                "python3 -c 'import x\ndef f():\n    return 1'",
-                vec!["python3"],
-            ),
+            ("python3 -c 'import x\ndef f():\n    return 1'", vec![]),
             ("for f in a b; do curl -s x; done", vec!["curl"]),
             ("if [ -f x ]; then make build; fi", vec!["make build"]),
             (

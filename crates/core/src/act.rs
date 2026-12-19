@@ -552,21 +552,31 @@ fn promote_skill(cfg: &Config, obs: &Obs, target: &str) -> (bool, String) {
 /// learn.py `route_issue` -> (ok, detail): one issue-graph capture with the observation's sanitized text and counts
 /// only (no transcript quote), --no-merge.
 fn route_issue(cfg: &Config, con: &Connection, obs: &Obs) -> rusqlite::Result<(bool, String)> {
+    let workflow = obs.kind == "workflow";
+    // a routine is no defect to fix: the person writes a skill for it; its sessions are in its text
+    let (verb, seen) = if workflow {
+        (
+            "",
+            "a repeated routine, sessions in the text · evidence: the workflows table".to_string(),
+        )
+    } else {
+        (
+            " 고친다",
+            format!("seen in {} sessions", obs_sessions(con, &obs.id)?),
+        )
+    };
     let sentence = clip_str(
         &format!(
-            "{} 고친다 (learn {})",
+            "{}{verb} (learn {})",
             obs.text.trim_end_matches(['.', ' ']),
             obs.scope
         ),
-        200,
+        if workflow { 400 } else { 200 },
     );
     let note_text = clip_str(
         &format!(
-            "learn.py observation {} · scope {} · kind {} · seen in {} sessions (evidence: learn.py status, ~/.claude/state/learn/learn.db)",
-            obs.id,
-            obs.scope,
-            obs.kind,
-            obs_sessions(con, &obs.id)?
+            "learn.py observation {} · scope {} · kind {} · {seen} (evidence: learn.py status, ~/.claude/state/learn/learn.db)",
+            obs.id, obs.scope, obs.kind
         ),
         600,
     );
@@ -620,8 +630,9 @@ fn needs_checkout(cfg: &Config, obs: &Obs) -> bool {
         .split_once(':')
         .map_or(obs.scope.as_str(), |(k, _)| k);
     let project = cfg.memory && kind == "project" && obs.kind == "lesson";
-    let issue =
-        matches!(kind, "hook" | "tool" | "bash") && matches!(obs.kind.as_str(), "bug" | "config");
+    let issue = (matches!(kind, "hook" | "tool" | "bash")
+        && matches!(obs.kind.as_str(), "bug" | "config"))
+        || obs.kind == "workflow";
     !project && !(issue && cfg.issue_cmd.is_some())
 }
 
@@ -643,10 +654,11 @@ fn act_on(cfg: &Config, con: &Connection, obs: &Obs) -> rusqlite::Result<Option<
             Some(t) => Some(t),
             None => return Ok(None),
         }
-    } else if matches!(kind, "hook" | "tool" | "bash")
-        && matches!(obs.kind.as_str(), "bug" | "config")
+    } else if (matches!(kind, "hook" | "tool" | "bash")
+        && matches!(obs.kind.as_str(), "bug" | "config"))
+        || obs.kind == "workflow"
     {
-        None
+        None // the no-merge issue path; never a promotion
     } else {
         return Ok(None);
     };
@@ -684,12 +696,13 @@ fn act_on(cfg: &Config, con: &Connection, obs: &Obs) -> rusqlite::Result<Option<
 }
 
 /// The acting half of `cmd_judge`: a winner acts until it is promoted or out of attempts; a bug or config observation
-/// acts once ISSUE_SESSIONS sessions show it. Returns the decision lines.
+/// acts once ISSUE_SESSIONS sessions show it; a workflow candidate (consolidate `routines`, already counted) acts at
+/// once. Returns the decision lines.
 pub fn act_all(cfg: &Config, con: &Connection) -> rusqlite::Result<Vec<String>> {
     let acting: Vec<Obs> = con
         .prepare(
             "SELECT id, scope, text, kind, status FROM observations WHERE status = 'winner' \
-             OR (status = 'active' AND kind IN ('bug', 'config')) ORDER BY id",
+             OR (status = 'active' AND kind IN ('bug', 'config', 'workflow')) ORDER BY id",
         )?
         .query_map([], |r| {
             Ok(Obs {
@@ -721,7 +734,9 @@ pub fn act_all(cfg: &Config, con: &Connection) -> rusqlite::Result<Vec<String>> 
         {
             continue;
         }
-        if obs.kind != "lesson" && obs_sessions(con, &obs.id)? < ISSUE_SESSIONS {
+        if matches!(obs.kind.as_str(), "bug" | "config")
+            && obs_sessions(con, &obs.id)? < ISSUE_SESSIONS
+        {
             continue;
         }
         if let Some(line) = act_on(cfg, con, &obs)? {

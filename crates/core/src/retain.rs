@@ -415,8 +415,7 @@ pub fn walk_sessions(
         .clamp(1, MAX_WORKERS)
         .min(n.max(1));
     let next = AtomicUsize::new(0);
-    let slots: Vec<OnceLock<Option<(Vec<Event>, Vec<Flow>)>>> =
-        (0..n).map(|_| OnceLock::new()).collect();
+    let slots: Vec<OnceLock<Option<Walked>>> = (0..n).map(|_| OnceLock::new()).collect();
     std::thread::scope(|s| {
         for _ in 0..workers {
             s.spawn(|| {
@@ -444,8 +443,11 @@ pub fn walk_sessions(
     Ok((events, flows, complete))
 }
 
+/// One transcript's events and typed-turn routines.
+type Walked = (Vec<Event>, Vec<Flow>);
+
 /// One transcript's events and flows; None when it could not be read (reported once, its partial rows dropped).
-fn walk_one(pending: &Pending, days: &BTreeSet<String>) -> Option<(Vec<Event>, Vec<Flow>)> {
+fn walk_one(pending: &Pending, days: &BTreeSet<String>) -> Option<Walked> {
     let unreadable = |e: std::io::Error| {
         err(&format!(
             "unreadable {} ({})",

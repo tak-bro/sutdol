@@ -33,10 +33,22 @@ harness 는 `LEARN_PY_REF`(기본 83eeea20…, correction guard 가 든 agent-co
 
 - `retain`~`act`: 단계별 픽스처 트리에서 learn.db 표·recall.json·스텁 로그를 비교한다.
 - `run`: 같은 픽스처에서 양쪽이 `run` 을 한 번 돌려 DB·recall.json·로그·stdout·stderr 를 비교한다.
+다섯째 차이: retain 이 사람 턴마다 툴 순서를 `workflows` 표에 남기고 consolidate 가 반복 작업을 새 스킬 후보로 만든다(아래 반복 작업 절). harness 는 `workflows` 표를 덤프하지 않는다. 픽스처에 3 세션·2 일 반복 작업이 생기면 consolidate stdout 에 `workflow candidates` 줄이 더해진다.
+
 - `real`: 실제 `~/.claude/projects` 의 마지막 3일을 읽기 전용으로 retain 해 events·days 를 비교한다(릴리스 빌드, 별도 임시 상태 디렉터리, 항상 실패하는 모델).
 - `all`: 위를 순서대로 모두 돌리고 마지막 줄에 `diff-learn all: identical` 을 낸다.
 
 agent-config 는 별도 전환 PR 이 날 때까지 계속 learn.py 를 돌린다.
+
+## 반복 작업 → 새 스킬 후보 (#7)
+
+교정 → 교훈 루프는 "같은 실수"를 본다. 스킬 없이 되풀이하는 수동 작업은 실수가 아니라서 그 루프에 걸리지 않는다. 그래서 신호를 하나 더 둔다.
+
+- **retain** — 사람이 친 턴마다 그 턴의 단계를 첫 등장 순으로 `workflows` 표에 남긴다(단계 3개 이상, 최대 20). 단계 = Bash·Code Mode `$\`…\`` 명령의 프로그램+서브커맨드(`gh`·`npm` 류는 두 단어), MCP 툴 이름. 따옴표 안 텍스트·heredoc 본문·셸 키워드·읽기 전용 명령(`ls`·`rg`·`git status` 등)·파일 조작(`cp`·`rm`·`mkdir` 등)·인라인 인터프리터(`python3 -c`)는 단계가 아니다. 사람이 친 글은 저장하지 않는다. 턴이 슬래시 커맨드였거나 Skill 을 불렀으면 `covered`.
+- **consolidate** — 모델 없이 결정적으로 센다. 후보 = 턴 안에서 연달아 나온 세 단계(3-gram)가 3 세션·서로 다른 2 일에 나왔고, `covered` 턴에서는 한 번도 안 나왔고, `SUTDOL_SKILL_DIRS` 의 어떤 `SKILL.md` 도 세 단계를 다 적지 않은 것. 세션 수 → 일 수 → 이름 순으로 실행마다 하나만 `kind=workflow` · `active` observation 으로 만든다. id 가 단계열에서 나오므로 한 작업은 한 번만 후보가 된다. 이미 있는 후보와 연속 두 단계를 공유하면 같은 습관을 다른 창으로 본 것이라 건너뛴다.
+- **judge** — workflow observation 은 승격(`## Learned`)이나 memory 착지로 가지 않고 버그·설정과 같은 `LEARN_ISSUE_CMD capture --no-merge` 로만 간다. recall·holdout 판정은 `kind=lesson` 만 보므로 hook 에 실리지 않는다. 사람이 이슈를 보고 스킬을 만들면, 그 스킬이 도는 턴은 `covered` 가 되고 효과는 기존 holdout 루프가 본다.
+
+문턱의 근거(2026-12-19, 한 사람의 30일 = 4,837 턴): 턴 전체 순서를 서명으로 쓰면 서로 다른 서명이 4,764 개라 후보가 1개뿐이었다(정렬 집합으로도 2개). 연속 세 단계로 바꾸자 따옴표·키워드를 거른 뒤 후보 26개가 나왔다. 실제 루틴이 섞여 있었다(`ffmpeg → hwip_file → hwip_ask`, `xcodegen → xcodebuild → xcrun devicectl`, `gh workflow run → gh run watch → gh run view`). `cargo fmt → cargo test → cargo clippy` 같은 약한 후보도 남아서 실행마다 하나씩, 강한 것부터 보낸다. 사용자 지시 텍스트의 반복은 신호로 쓰지 않는다 — 친 원문이 이슈 본문으로 나가기 때문이다.
 
 ## memory 층 (M2)
 

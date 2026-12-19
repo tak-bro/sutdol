@@ -86,7 +86,8 @@ mod tests {
                 "facts",
                 "history",
                 "observations",
-                "verdicts"
+                "verdicts",
+                "workflows"
             ]
         );
         connect(&state).unwrap(); // idempotent
