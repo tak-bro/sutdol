@@ -1,0 +1,65 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1000" height="364" viewBox="0 0 1000 364" role="img" aria-labelledby="title description" font-family="Menlo, Consolas, 'Liberation Mono', 'Apple SD Gothic Neo', 'Malgun Gothic', monospace" font-size="25" fill="#f5f7ff">
+  <title id="title">Fewer mistakes. More work for you?</title>
+  <desc id="description">In two simulated trials, reminders cut repeat mistakes from 10 to 2 per 20 sessions. Human corrections stayed at 1 for win but rose to 9 for guard.</desc>
+  <defs>
+    <path id="track" stroke="#30394e" d="M0 0H200"/>
+  </defs>
+  <rect x="1" y="1" width="998" height="362" rx="16" fill="#0e121c" stroke="#343e54" stroke-width="2"/>
+  <circle cx="42" cy="34" r="7" fill="#ff818e"/>
+  <circle cx="65" cy="34" r="7" fill="#ffce73"/>
+  <circle cx="88" cy="34" r="7" fill="#54efb5"/>
+  <text x="122" y="42" font-size="23"><tspan fill="#54efb5">$</tspan> sutdol demo</text>
+  <text x="964" y="42" text-anchor="end" font-size="20" fill="#a2acc1"># synthetic sessions</text>
+  <text x="34" y="105" font-family="Arial, 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif" font-size="44" font-weight="700">Fewer mistakes. More work for you?</text>
+  <g font-size="21" fill="#c6acff">
+    <text x="36" y="148">Reminder</text>
+    <text x="224" y="148">Repeat mistakes</text>
+    <text x="536" y="148">Human corrections</text>
+    <text x="848" y="148">Verdict</text>
+  </g>
+  <path stroke="#293348" d="M36 221H964"/>
+  <g stroke-width="24" stroke-dasharray="7 3">
+  <g transform="translate(0 192)">
+    <text x="36" y="8" fill="#bec7dc">Hidden</text>
+    <g transform="translate(224 0)">
+      <use xlink:href="#track"/>
+      <path stroke="#bec7dc" d="M0 0H100"/>
+      <text x="210" y="8" fill="#bec7dc">10<tspan fill="#a2acc1" font-size="20">/20</tspan></text>
+    </g>
+    <g transform="translate(536 0)">
+      <use xlink:href="#track"/>
+      <path stroke="#bec7dc" d="M0 0H10"/>
+      <text x="210" y="8" fill="#bec7dc">1<tspan fill="#a2acc1" font-size="20">/20</tspan></text>
+    </g>
+    <text x="852" y="8" fill="#8993aa">—</text>
+  </g>
+  <g transform="translate(0 254)">
+    <text x="36" y="8" fill="#f5f7ff">Shown A</text>
+    <g transform="translate(224 0)">
+      <use xlink:href="#track"/>
+      <path stroke-dasharray="none" stroke="#54efb5" d="M0 0H20"/>
+      <text x="210" y="8" fill="#54efb5">2<tspan fill="#a2acc1" font-size="20">/20</tspan></text>
+    </g>
+    <g transform="translate(536 0)">
+      <use xlink:href="#track"/>
+      <path stroke="#bec7dc" d="M0 0H10"/>
+      <text x="210" y="8" fill="#bec7dc">1<tspan fill="#a2acc1" font-size="20">/20</tspan></text>
+    </g>
+    <path stroke-dasharray="none" stroke="#54efb5" fill="none" stroke-width="4" d="M848 0l7 7 14-16"/><text x="882" y="8" fill="#54efb5">win</text>
+  </g>
+  <g transform="translate(0 316)">
+    <text x="36" y="8" fill="#f5f7ff">Shown B</text>
+    <g transform="translate(224 0)">
+      <use xlink:href="#track"/>
+      <path stroke-dasharray="none" stroke="#54efb5" d="M0 0H20"/>
+      <text x="210" y="8" fill="#54efb5">2<tspan fill="#a2acc1" font-size="20">/20</tspan></text>
+    </g>
+    <g transform="translate(536 0)">
+      <use xlink:href="#track"/>
+      <path stroke="#ff818e" d="M0 0H90"/>
+      <text x="210" y="8" fill="#ff818e">9<tspan fill="#a2acc1" font-size="20">/20</tspan></text>
+    </g>
+    <path stroke-dasharray="none" fill="none" stroke="#ff818e" stroke-width="3" d="M858-13l11 4v8q0 8-11 14-11-6-11-14v-8Z"/><text x="882" y="8" fill="#ff818e">guard</text>
+  </g>
+  </g>
+</svg>
