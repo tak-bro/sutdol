@@ -25,6 +25,14 @@ pub fn doctor() {
     eprintln!("retry: same result until the fix; doctor only reads");
 }
 
+/// After `sutdol run --strict` when stages ran but model calls gave no answer.
+pub fn model() {
+    eprintln!(
+        "fix: the model call failed: the `self-improve: model` line above has the cause; check IMPROVE_MODEL_CMD or the `claude` CLI with `sutdol doctor`"
+    );
+    eprintln!("retry: safe: the next run asks again for every scope that got no answer");
+}
+
 /// After `sutdol local` found no transcript directory to read.
 pub fn no_transcripts() {
     eprintln!(

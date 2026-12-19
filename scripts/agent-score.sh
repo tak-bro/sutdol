@@ -91,6 +91,13 @@ build() {
   cargo build --locked -q || { gap build "cargo build failed"; return 1; }
 }
 
+# One temp directory for the whole run; the EXIT trap removes it.
+sandbox() {
+  [ -n "$T" ] && return 0
+  T=$(mktemp -d "${TMPDIR:-/tmp}/agent-score.XXXXXX") || { T=; gap "$1" "mktemp failed"; return 1; }
+  mkdir -p "$T/home"
+}
+
 # Runs sutdol in an empty home: no transcripts, no model, no state. Sets OUT, ERR and CODE.
 call() {
   local out_file=$T/out err_file=$T/err
@@ -126,8 +133,7 @@ failing() {
 
 errors() {
   build || return
-  T=$(mktemp -d "${TMPDIR:-/tmp}/agent-score.XXXXXX") || { gap errors "mktemp failed"; return; }
-  mkdir -p "$T/home"
+  sandbox errors || return
   STATE=$T/state
   failing unknown-command 2 "sutdol: unknown argument: bogus" "sutdol --help" -- bogus
   failing bad-flag 2 "sutdol run: error: --days: invalid int value: 'x'" "sutdol --help" -- run --days x
@@ -154,17 +160,66 @@ errors() {
   if hook_out=$(printf '{}' | env -i HOME="$T/home" PATH=/usr/bin:/bin LEARN_STATE_DIR="$STATE" "$BIN" hook 2>&1) && [ -z "$hook_out" ]; then ok hook-empty "no lesson to show: silent, exit 0"; else gap hook-empty "an empty payload is not silent"; fi
 }
 
+# passing <test name>...: the named tests exist and pass.
+passing() {
+  local list name
+  list=$(cargo test --workspace --locked -q -- --list 2>/dev/null | sed -n 's/: test$//p')
+  if [ -z "$list" ]; then
+    gap tests "cargo test --list printed no tests"
+    return
+  fi
+  for name in "$@"; do
+    if ! grep -Fxq "$name" <<<"$list"; then
+      gap "$name" "no such test"
+    elif cargo test --workspace --locked -q -- --exact "$name" >/dev/null 2>&1; then
+      ok "$name" "test passes"
+    else
+      gap "$name" "test fails"
+    fi
+  done
+}
+
+# The order of the stages belongs to the code, and a caller can tell a run that did not do all its work.
+boundary() {
+  build || return
+  sandbox boundary || return
+  mkdir -p "$T/b-corrupt"
+  echo garbage >"$T/b-corrupt/learn.db"
+  STATE=$T/b-corrupt
+  failing strict-run 1 "self-improve: retain failed: Error: file is not a database" "learn.db" -- run --strict
+  if grep -q '^partial: retain failed, consolidate failed, judge failed$' <<<"$ERR"; then
+    ok strict-partial "names each stage's result"
+  else
+    gap strict-partial "no partial: line naming the three stages"
+  fi
+  call run
+  if [ "$CODE" -eq 0 ] && ! grep -qE '^(partial|fix|retry): ' <<<"$ERR" && [ "$(grep -c '^self-improve: .* failed: Error: ' <<<"$ERR")" -eq 3 ]; then
+    ok plain-run "unchanged: exit 0, one line per failed stage"
+  else
+    gap plain-run "plain run changed (exit $CODE)"
+  fi
+  STATE=$T/b-state
+  call run --strict
+  if [ "$CODE" -eq 0 ] && ! grep -q '^partial: ' <<<"$ERR"; then
+    ok strict-clean "exit 0, no partial: line"
+  else
+    gap strict-clean "a clean strict run exits $CODE or prints partial:"
+  fi
+  passing the_stage_order_does_not_depend_on_the_model model::tests::argv_has_compact_schema_and_no_tools \
+    tests::strict_summary_names_every_stage_and_flags_failures_and_model_errors
+}
+
 todo() { gap "$1" "axis not built yet"; }
 
 case $AXIS in
   harness) harness ;;
   errors) errors ;;
-  boundary) todo boundary ;;
+  boundary) boundary ;;
   select) todo select ;;
   all)
     harness
     errors
-    todo boundary
+    boundary
     todo select
     ;;
   *)

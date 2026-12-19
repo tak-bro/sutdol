@@ -61,8 +61,13 @@ retry: same error until the fix, then safe to run again
 - `fix:` falls back to `sutdol doctor` for an error sutdol does not recognise, and `retry:` then says the cause is
   unknown instead of promising the same result.
 - `sutdol run` keeps the reference behaviour: it exits 0, prints one `self-improve: <stage> failed: Error: …` line per
-  failed stage and runs the next stage anyway. Run the failed stage on its own (`sutdol retain`, `sutdol consolidate`,
-  `sutdol judge`) to get its exit code, `fix:` and `retry:`.
+  failed stage and runs the next stage anyway.
+- `sutdol run --strict` runs the same way and then tells the caller whether all the work was done. When a stage
+  failed, or finished with model calls that gave no answer, it exits 1 after a line such as
+  `partial: retain ok, consolidate degraded (model errors 2), judge failed`, followed by `fix:` and `retry:`. A stage
+  this machine is configured not to run shows as `skipped`: the `partial:` line is still printed, so "nothing ran"
+  never looks like "all done", but the exit code stays 0. When several stages failed, `fix:` speaks about the first. A scheduled agent should call
+  this form.
 - `sutdol hook` is the other exception: it runs inside an agent session, so on any input it exits 0 and prints either one
   JSON line or nothing.
 

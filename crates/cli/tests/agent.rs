@@ -12,12 +12,17 @@ fn root(tag: &str) -> PathBuf {
 
 /// sutdol in an empty home: transcripts under `<root>/claude`, state under `<root>/state`, a model that always fails.
 fn sutdol(root: &Path, args: &[&str]) -> Output {
+    sutdol_with(root, "false", args)
+}
+
+/// The same, with `model` as the shell command that stands in for the model.
+fn sutdol_with(root: &Path, model: &str, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_sutdol"))
         .env_clear()
         .current_dir(root)
         .env("HOME", root)
         .env("LEARN_STATE_DIR", root.join("state"))
-        .env("IMPROVE_MODEL_CMD", "false")
+        .env("IMPROVE_MODEL_CMD", model)
         .env("SUTDOL_SOURCES", "claude")
         .env("CLAUDE_PROJECTS_DIR", root.join("claude"))
         .args(args)
@@ -89,4 +94,129 @@ fn a_second_retain_adds_nothing() {
     );
     assert_eq!(status(), before);
     fs::remove_dir_all(root).unwrap();
+}
+
+fn corrupt_state(root: &Path) {
+    fs::create_dir_all(root.join("state")).unwrap();
+    fs::write(root.join("state/learn.db"), "garbage").unwrap();
+}
+
+/// Plain `run` is the reference behaviour callers and the parity harness rely on: every stage is tried, each failure
+/// is one line, the exit code is 0 and nothing else is printed.
+#[test]
+fn plain_run_reports_failed_stages_and_still_exits_zero() {
+    let root = root("plain");
+    corrupt_state(&root);
+    let out = sutdol(&root, &["run"]);
+    assert_eq!(out.status.code(), Some(0));
+    assert!(out.stdout.is_empty(), "{}", text(&out.stdout));
+    assert_eq!(
+        text(&out.stderr).lines().collect::<Vec<_>>(),
+        [
+            "self-improve: retain failed: Error: file is not a database",
+            "self-improve: consolidate failed: Error: file is not a database",
+            "self-improve: judge failed: Error: file is not a database",
+        ]
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn strict_run_exits_one_and_names_each_stage() {
+    let root = root("strict");
+    corrupt_state(&root);
+    let out = sutdol(&root, &["run", "--strict"]);
+    assert_eq!(out.status.code(), Some(1));
+    let stderr = text(&out.stderr);
+    let lines: Vec<_> = stderr.lines().collect();
+    assert_eq!(lines.len(), 6, "{stderr}");
+    assert_eq!(
+        lines[2],
+        "self-improve: judge failed: Error: file is not a database"
+    );
+    assert_eq!(
+        lines[3],
+        "partial: retain failed, consolidate failed, judge failed"
+    );
+    assert!(lines[4].starts_with("fix: ") && lines[4].contains("learn.db"));
+    assert!(lines[5].starts_with("retry: "));
+
+    // with nothing wrong, --strict changes neither the exit code nor the output
+    let clean = self::root("strict-clean");
+    let plain = sutdol(&clean, &["run", "--today", "2026-11-08"]);
+    let strict = sutdol(&clean, &["run", "--strict", "--today", "2026-11-08"]);
+    assert_eq!(strict.status.code(), Some(0));
+    assert_eq!(text(&strict.stdout), text(&plain.stdout));
+    assert_eq!(text(&strict.stderr), text(&plain.stderr));
+    assert!(!text(&strict.stderr).contains("partial:"));
+
+    // a host that is not the lane runner does nothing: still exit 0, but --strict says so
+    let skipped = Command::new(env!("CARGO_BIN_EXE_sutdol"))
+        .env_clear()
+        .env("HOME", &clean)
+        .env("LEARN_STATE_DIR", clean.join("state"))
+        .env("LANE_RUNNER", "some-other-host")
+        .args(["run", "--strict"])
+        .output()
+        .unwrap();
+    assert_eq!(skipped.status.code(), Some(0));
+    assert_eq!(
+        text(&skipped.stderr).lines().last(),
+        Some("partial: retain skipped, consolidate skipped, judge skipped")
+    );
+
+    // --strict is run's flag only
+    assert_eq!(
+        sutdol(&clean, &["judge", "--strict"]).status.code(),
+        Some(2)
+    );
+    fs::remove_dir_all(root).unwrap();
+    fs::remove_dir_all(clean).unwrap();
+}
+
+/// The order of the stages is the code's. Whatever the model prints (nothing, noise, or an answer that asks for
+/// another order), each stage runs once, in the same order.
+#[test]
+fn the_stage_order_does_not_depend_on_the_model() {
+    let answers = [
+        "false",
+        "echo noise",
+        r#"echo '{"type":"result","structured_output":{"facts":[],"ops":[{"op":"run","stage":"judge"}],"next":"judge"}}'"#,
+    ];
+    for answer in answers {
+        let root = root("order");
+        for session in ["a", "b", "c"] {
+            let file = root.join(format!("claude/project/{session}.jsonl"));
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(
+                file,
+                r#"{"type":"user","timestamp":"2026-11-06T10:02:00Z","message":{"content":[{"type":"tool_result","tool_use_id":"a","is_error":true,"content":"File has been modified since read"}]}}"#,
+            )
+            .unwrap();
+        }
+        let calls = root.join("model-calls");
+        let model = format!("echo called >> '{}'; {answer}", calls.display());
+        let out = sutdol_with(
+            &root,
+            &model,
+            &["run", "--today", "2026-11-08", "--days", "3"],
+        );
+        assert_eq!(out.status.code(), Some(0), "{answer}");
+        let stdout = text(&out.stdout);
+        let stages: Vec<&str> = stdout
+            .lines()
+            .filter_map(|l| l.split_once(':').map(|(stage, _)| stage))
+            .filter(|s| ["retain", "consolidate", "judge"].contains(s))
+            .collect();
+        assert_eq!(
+            stages,
+            ["retain", "consolidate", "judge"],
+            "{answer}: {stdout}"
+        );
+        assert!(
+            calls.exists(),
+            "{answer}: the model was never asked, so this proves nothing"
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
 }

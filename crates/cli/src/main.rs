@@ -3,7 +3,7 @@ mod scan;
 
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: sutdol [--version | --help]\n       sutdol local [run] [--today YYYY-MM-DD] [--days N]\n       sutdol local init | local hook [--codex] | local impact | impact\n       sutdol scan [--today YYYY-MM-DD] [--days N] [--details | --rules]\n       sutdol demo               (offline A/B examples)\n       sutdol retain [--today YYYY-MM-DD] [--days N] [--rebuild]\n       sutdol consolidate | judge | status\n       sutdol run [--today YYYY-MM-DD] [--days N]\n       sutdol hook [--codex]      (an agent hook: JSON payload on stdin)\n       sutdol init | doctor       (what to paste where; what is missing)";
+const USAGE: &str = "usage: sutdol [--version | --help]\n       sutdol local [run] [--today YYYY-MM-DD] [--days N]\n       sutdol local init | local hook [--codex] | local impact | impact\n       sutdol scan [--today YYYY-MM-DD] [--days N] [--details | --rules]\n       sutdol demo               (offline A/B examples)\n       sutdol retain [--today YYYY-MM-DD] [--days N] [--rebuild]\n       sutdol consolidate | judge | status\n       sutdol run [--today YYYY-MM-DD] [--days N] [--strict]\n       sutdol hook [--codex]      (an agent hook: JSON payload on stdin)\n       sutdol init | doctor       (what to paste where; what is missing)";
 
 /// learn.py's flags (`--today`, `--days`, `--rebuild`), parsed like its argparse.
 #[derive(Debug, Default, Clone, PartialEq)]
@@ -50,6 +50,46 @@ fn flags_of(args: &[String]) -> Flags {
 
 type StepResult = Result<(), String>;
 
+/// How one stage of `run` ended. `run --strict` reports it; plain `run` only tells Ok from Err.
+#[derive(Debug, Clone, PartialEq)]
+enum Stage {
+    Done,
+    /// This host is not the lane runner: the stage did nothing, by configuration.
+    Skipped,
+    /// The stage finished, but this many model calls gave no usable answer.
+    Degraded(usize),
+}
+
+/// What `run --strict` says about the three stages.
+#[derive(Debug, PartialEq)]
+struct Summary {
+    /// The `partial:` line.
+    line: String,
+    /// A stage failed or was degraded: exit 1.
+    bad: bool,
+    /// Every stage did all its work: nothing to say.
+    complete: bool,
+}
+
+fn strict_summary(results: &[(&str, Result<Stage, String>)]) -> Summary {
+    let words: Vec<String> = results
+        .iter()
+        .map(|(name, r)| match r {
+            Ok(Stage::Done) => format!("{name} ok"),
+            Ok(Stage::Skipped) => format!("{name} skipped"),
+            Ok(Stage::Degraded(n)) => format!("{name} degraded (model errors {n})"),
+            Err(_) => format!("{name} failed"),
+        })
+        .collect();
+    Summary {
+        line: format!("partial: {}", words.join(", ")),
+        bad: results
+            .iter()
+            .any(|(_, r)| !matches!(r, Ok(Stage::Done | Stage::Skipped))),
+        complete: results.iter().all(|(_, r)| *r == Ok(Stage::Done)),
+    }
+}
+
 /// The transcript sources `SUTDOL_SOURCES` lists, always in the order claude, codex, pi.
 fn composite_source(cfg: &sutdol_core::config::Config) -> sutdol_core::source::Composite {
     use sutdol_core::source::{
@@ -70,7 +110,7 @@ fn composite_source(cfg: &sutdol_core::config::Config) -> sutdol_core::source::C
 }
 
 /// learn.py `cmd_retain`.
-fn retain_step(flags: &Flags) -> StepResult {
+fn retain_step(flags: &Flags) -> Result<Stage, String> {
     let cfg = sutdol_core::config::Config::from_env();
     let source = composite_source(&cfg);
     let days = flags.days.unwrap_or(3);
@@ -83,24 +123,28 @@ fn retain_step(flags: &Flags) -> StepResult {
         days,
         flags.rebuild,
     )
-    .map(|_| ())
+    .map(|r| r.map_or(Stage::Skipped, |_| Stage::Done))
     .map_err(|e| e.to_string())
 }
 
 /// learn.py `cmd_consolidate`.
-fn consolidate_step() -> StepResult {
+fn consolidate_step() -> Result<Stage, String> {
     let cfg = sutdol_core::config::Config::from_env();
     let model = sutdol_core::model::CliModel::new(&cfg);
     sutdol_core::consolidate::run(&cfg, &model)
-        .map(|_| ())
+        .map(|r| match r {
+            None => Stage::Skipped,
+            Some(report) if report.failed > 0 => Stage::Degraded(report.failed),
+            Some(_) => Stage::Done,
+        })
         .map_err(|e| e.to_string())
 }
 
 /// learn.py `cmd_judge`.
-fn judge_step() -> StepResult {
+fn judge_step() -> Result<Stage, String> {
     let cfg = sutdol_core::config::Config::from_env();
     sutdol_core::judge::run(&cfg)
-        .map(|_| ())
+        .map(|r| r.map_or(Stage::Skipped, |_| Stage::Done))
         .map_err(|e| e.to_string())
 }
 
@@ -117,8 +161,10 @@ fn single(name: &str, r: StepResult, state_dir: &std::path::Path) -> ExitCode {
 }
 
 /// learn.py `cmd_run`: a failing step is reported on stderr and the next one still runs; always exit 0.
-fn run(flags: &Flags) -> ExitCode {
-    let steps: [(&str, StepResult); 3] = [
+/// `--strict` (not in learn.py) keeps all of that and then exits 1 when a stage failed or was degraded, after a
+/// `partial:` line naming each stage's result and the usual `fix:` and `retry:`.
+fn run(flags: &Flags, strict: bool) -> ExitCode {
+    let steps: [(&str, Result<Stage, String>); 3] = [
         (
             "retain",
             retain_step(&Flags {
@@ -129,12 +175,30 @@ fn run(flags: &Flags) -> ExitCode {
         ("consolidate", consolidate_step()),
         ("judge", judge_step()),
     ];
-    for (name, r) in steps {
+    for (name, r) in &steps {
         if let Err(e) = r {
             eprintln!("self-improve: {name} failed: Error: {e}");
         }
     }
-    ExitCode::SUCCESS
+    let summary = strict_summary(&steps);
+    if !strict || summary.complete {
+        return ExitCode::SUCCESS;
+    }
+    // a skipped stage is not a failure, but the caller must be able to tell "nothing ran" from "all done"
+    eprintln!("{}", summary.line);
+    if !summary.bad {
+        return ExitCode::SUCCESS;
+    }
+    if steps
+        .iter()
+        .any(|(_, r)| matches!(r, Ok(Stage::Degraded(_))))
+    {
+        hint::model();
+    }
+    if let Some(e) = steps.iter().find_map(|(_, r)| r.as_ref().err()) {
+        hint::failure(e, &sutdol_core::config::Config::from_env().state_dir);
+    }
+    ExitCode::from(1)
 }
 
 /// learn.py `cmd_status`: read-only, no runner check.
@@ -292,6 +356,13 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Some(cmd @ ("retain" | "consolidate" | "judge" | "run" | "status")) => {
+            // `--strict` belongs to `run` alone and is not one of learn.py's flags, so it is taken out first
+            let strict = cmd == "run" && args[1..].iter().any(|a| a == "--strict");
+            let args: Vec<String> = args
+                .iter()
+                .filter(|a| !(strict && *a == "--strict"))
+                .cloned()
+                .collect();
             if let Err(e) = parse_flags(cmd, &args[1..]) {
                 eprintln!("sutdol {cmd}: error: {e}\n{USAGE}");
                 hint::usage();
@@ -299,10 +370,14 @@ fn main() -> ExitCode {
             }
             let state = Config::from_env().state_dir;
             match cmd {
-                "retain" => single("retain", retain_step(&flags_of(&args[1..])), &state),
-                "consolidate" => single("consolidate", consolidate_step(), &state),
-                "judge" => single("judge", judge_step(), &state),
-                "run" => run(&flags_of(&args[1..])),
+                "retain" => single(
+                    "retain",
+                    retain_step(&flags_of(&args[1..])).map(drop),
+                    &state,
+                ),
+                "consolidate" => single("consolidate", consolidate_step().map(drop), &state),
+                "judge" => single("judge", judge_step().map(drop), &state),
+                "run" => run(&flags_of(&args[1..]), strict),
                 _ => status(),
             }
         }
@@ -337,6 +412,40 @@ mod tests {
                 rebuild: true
             }
         );
+    }
+
+    #[test]
+    fn strict_summary_names_every_stage_and_flags_failures_and_model_errors() {
+        let ok = [
+            ("retain", Ok(Stage::Done)),
+            ("consolidate", Ok(Stage::Skipped)),
+            ("judge", Ok(Stage::Done)),
+        ];
+        assert_eq!(
+            strict_summary(&ok),
+            Summary {
+                line: "partial: retain ok, consolidate skipped, judge ok".into(),
+                bad: false,
+                complete: false, // a skipped stage is reported, though it does not fail the run
+            }
+        );
+        assert!(strict_summary(&ok[..1]).complete);
+        let degraded = [
+            ("retain", Ok(Stage::Done)),
+            ("consolidate", Ok(Stage::Degraded(2))),
+            ("judge", Err("boom".to_string())),
+        ];
+        assert_eq!(
+            strict_summary(&degraded),
+            Summary {
+                line: "partial: retain ok, consolidate degraded (model errors 2), judge failed"
+                    .into(),
+                bad: true,
+                complete: false,
+            }
+        );
+        // model errors alone are enough: the run did not do all its work
+        assert!(strict_summary(&degraded[..2]).bad);
     }
 
     #[test]

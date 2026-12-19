@@ -167,6 +167,7 @@ sutdol can file a candidate through `LEARN_ISSUE_CMD` with `--no-merge`. It crea
 | `sutdol local impact` or `sutdol impact` | Read per-lesson A/B results |
 | `sutdol doctor` | Check model-mode prerequisites. Exit 1 means a required check failed. |
 | `sutdol run` | Run all three model stages. Check stderr even on exit 0 because later stages still run after a failure. |
+| `sutdol run --strict` | The same run, but exit 1 when a stage failed or a model call gave no answer. A `partial:` line names each stage's result. |
 | `sutdol retain [--rebuild]` | Collect events and facts. Rebuild revisits completed days within the daily extraction budget. |
 | `sutdol consolidate` | Update lessons and `recall.json` |
 | `sutdol judge` | Record verdicts, apply winners, follow pending PRs and route issues |
