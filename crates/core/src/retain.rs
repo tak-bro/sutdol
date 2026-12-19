@@ -19,10 +19,13 @@ use fancy_regex::Regex;
 use rusqlite::OptionalExtension;
 use serde_json::{Map, Value};
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::sync::LazyLock;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{LazyLock, OnceLock};
 
 const TEXT_MAX: usize = 600; // an event's error text / correction as stored
 const CALL_MAX: usize = 300; // the call it answers
+/// Walk threads: past 8 a 2.3 GB, 13k-transcript walk got no faster and each thread adds its allocator footprint.
+const MAX_WORKERS: usize = 8;
 const QUOTE_MAX: usize = 200;
 /// Inputs never stored: file bodies, edits, scripts, prompts. Only the call's shape (path, pattern, skill) is.
 const BODY_KEYS: [&str; 10] = [
@@ -287,10 +290,32 @@ pub fn walk_days(
     days: &BTreeSet<String>,
 ) -> std::io::Result<(Vec<Event>, bool)> {
     let scan = source.sessions(days)?;
+    // Transcripts are walked in parallel, each by one worker; the results go back in listing order, so the events
+    // and their order are the same as one walk after another.
+    let n = scan.sessions.len();
+    let workers = std::thread::available_parallelism()
+        .map_or(1, |w| w.get())
+        .clamp(1, MAX_WORKERS)
+        .min(n.max(1));
+    let next = AtomicUsize::new(0);
+    let slots: Vec<OnceLock<Option<Vec<Event>>>> = (0..n).map(|_| OnceLock::new()).collect();
+    std::thread::scope(|s| {
+        for _ in 0..workers {
+            s.spawn(|| {
+                loop {
+                    let i = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(pending) = scan.sessions.get(i) else {
+                        break;
+                    };
+                    let _ = slots[i].set(walk_one(pending, days));
+                }
+            });
+        }
+    });
     let mut events = Vec::new();
     let mut complete = scan.complete;
-    for pending in &scan.sessions {
-        match walk_one(pending, days) {
+    for slot in slots {
+        match slot.into_inner().expect("every transcript is walked") {
             Some(out) => events.extend(out),
             None => complete = false,
         }

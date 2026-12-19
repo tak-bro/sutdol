@@ -35,40 +35,40 @@ fn object_row(line: &str) -> Option<Value> {
         .filter(Value::is_object)
 }
 
-/// Feed `f` each line of `reader` decoded on its own (lossy), split where `is_end` holds, the last one included even
-/// when empty — `str::split` on the decoded file, without holding the file. `f` returning false stops the read.
-/// Splitting on ASCII bytes decodes exactly like the whole file decoded first: an ASCII byte is never inside a UTF-8
-/// sequence, so a broken sequence ends at the line end either way.
+/// Feed `f` each line of `reader`, split on \n (and on \r too when `split_cr`), the last one included even when empty —
+/// `str::split` on the decoded file, without holding the file. `f` returning false stops the read. Each line is
+/// decoded on its own (lossy): an ASCII byte is never inside a UTF-8 sequence, so a broken sequence ends at the line
+/// end either way and the text is the same as the whole file decoded first.
 pub(crate) fn each_line(
     reader: impl io::Read,
-    is_end: fn(u8) -> bool,
+    split_cr: bool,
     mut f: impl FnMut(&str) -> bool,
 ) -> io::Result<()> {
     let mut reader = BufReader::with_capacity(1 << 16, reader);
-    let mut line = Vec::new();
+    let mut buf = Vec::new();
     loop {
-        let chunk = reader.fill_buf()?;
-        if chunk.is_empty() {
-            break;
+        buf.clear();
+        if reader.read_until(b'\n', &mut buf)? == 0 {
+            f("");
+            return Ok(());
         }
-        match chunk.iter().position(|b| is_end(*b)) {
-            Some(end) => {
-                line.extend_from_slice(&chunk[..end]);
-                reader.consume(end + 1);
-                if !f(&String::from_utf8_lossy(&line)) {
-                    return Ok(());
-                }
-                line.clear();
-            }
-            None => {
-                let n = chunk.len();
-                line.extend_from_slice(chunk);
-                reader.consume(n);
-            }
+        let ended = buf.last() == Some(&b'\n');
+        if ended {
+            buf.pop();
+        }
+        let mut parts = buf.split(|b| split_cr && *b == b'\r');
+        if !parts.all(|part| f(&decode(part))) || !ended {
+            return Ok(());
         }
     }
-    f(&String::from_utf8_lossy(&line));
-    Ok(())
+}
+
+/// UTF-8 text of a line, invalid sequences replaced (the fast check first: almost every line is valid).
+fn decode(bytes: &[u8]) -> std::borrow::Cow<'_, str> {
+    match std::str::from_utf8(bytes) {
+        Ok(s) => std::borrow::Cow::Borrowed(s),
+        Err(_) => String::from_utf8_lossy(bytes),
+    }
 }
 
 impl Session {
@@ -102,16 +102,12 @@ impl Session {
                     .for_each(|r| f(&r));
                 Ok(())
             }
-            Body::File(file) => each_line(
-                file,
-                |b| matches!(b, b'\n' | b'\r'),
-                |line| {
-                    if let Some(row) = object_row(line) {
-                        f(&row);
-                    }
-                    true
-                },
-            ),
+            Body::File(file) => each_line(file, true, |line| {
+                if let Some(row) = object_row(line) {
+                    f(&row);
+                }
+                true
+            }),
         }
     }
 }
@@ -306,6 +302,46 @@ mod tests {
         s.each_row(|r| rows.push(r.clone())).unwrap();
         assert_eq!(rows.len(), 3);
         assert_eq!(rows[1]["b"], "한");
+    }
+
+    fn lines_of(bytes: &[u8], split_cr: bool) -> Vec<String> {
+        let mut out = Vec::new();
+        each_line(bytes, split_cr, |l| {
+            out.push(l.to_string());
+            true
+        })
+        .unwrap();
+        out
+    }
+
+    /// `each_line` is `str::split` on the decoded bytes: the empty last piece after a final newline included.
+    #[test]
+    fn each_line_splits_like_str_split() {
+        for (bytes, cr) in [
+            (&b""[..], true),
+            (b"a\n", true),
+            (b"a", true),
+            (b"\n", false),
+            (b"a\r\nb", true),
+            (b"a\r\nb", false),
+            (b"\r", true),
+            (b"x\ny\n\n", false),
+        ] {
+            let text = String::from_utf8_lossy(bytes);
+            let want: Vec<String> = if cr {
+                text.split(['\n', '\r']).map(String::from).collect()
+            } else {
+                text.split('\n').map(String::from).collect()
+            };
+            assert_eq!(lines_of(bytes, cr), want, "{bytes:?} split_cr={cr}");
+        }
+        let mut seen = 0;
+        each_line(&b"a\nb\nc"[..], false, |_| {
+            seen += 1;
+            seen < 2
+        })
+        .unwrap();
+        assert_eq!(seen, 2, "f returning false stops the read");
     }
 
     fn rows_of(mut s: Session) -> Vec<Value> {

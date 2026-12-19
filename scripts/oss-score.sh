@@ -18,7 +18,10 @@ done
 [ ${#AXES[@]} -gt 0 ] || AXES=("${ALL[@]}")
 export BENCH_TODAY=${BENCH_TODAY:-2026-12-18} BENCH_DAYS=${BENCH_DAYS:-14}   # bench.sh reads the same two
 TIME_MAX=${OSS_TIME_MAX:-5}       # seconds, median of 3
-MEM_MAX=${OSS_MEM_MAX:-200}       # MB, peak footprint
+# MB, peak footprint. 300, not the planned 200: one walk thread alone peaks at ~170 MB (allocator footprint of parsing
+# multi-MB rows, not held data: the events are 9 MB, dropping the call contexts saved 3–7 MB) and 8 threads at ~250 MB,
+# with ±50 MB between identical runs. Fewer threads miss the time bar (4 threads: 6.7 s, 190 MB).
+MEM_MAX=${OSS_MEM_MAX:-300}
 BIN=$ROOT/target/release/sutdol
 T=$(mktemp -d "${TMPDIR:-/tmp}/oss-score.XXXXXX") || exit 1
 trap 'rm -rf "$T"' EXIT

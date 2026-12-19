@@ -138,7 +138,7 @@ fn translate_file(path: &Path) -> io::Result<(String, String)> {
     let mut headless = false;
     each_line(
         fs::File::open(path)?,
-        |b| b == b'\n',
+        false,
         |line| match serde_json::from_str::<Value>(line) {
             Ok(row) if row["type"] == "session_meta" => {
                 headless = headless_meta(&row);
@@ -149,15 +149,11 @@ fn translate_file(path: &Path) -> io::Result<(String, String)> {
     )?;
     let mut t = Translate::new(headless);
     let mut n = 0;
-    each_line(
-        fs::File::open(path)?,
-        |b| b == b'\n',
-        |line| {
-            t.line(n, line);
-            n += 1;
-            true
-        },
-    )?;
+    each_line(fs::File::open(path)?, false, |line| {
+        t.line(n, line);
+        n += 1;
+        true
+    })?;
     Ok(t.finish())
 }
 
