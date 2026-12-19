@@ -235,12 +235,12 @@ fn retain_keeps_typed_text_out_of_the_signature() {
 /// A three-step routine of its own per `n`; `tag` adds a fourth step.
 fn routine(n: u32, tag: bool) -> Vec<(&'static str, Value)> {
     let mut calls = vec![
-        bash(&format!("tool{n} build --release")),
-        bash(&format!("tool{n} test ./x")),
-        bash(&format!("tool{n} ship")),
+        bash(&format!("./tool{n}.sh build --release")),
+        bash(&format!("./tool{n}.sh test ./x")),
+        bash(&format!("./tool{n}.sh ship")),
     ];
     if tag {
-        calls.push(bash(&format!("tool{n} tag v1")));
+        calls.push(bash(&format!("./tool{n}.sh tag v1")));
     }
     calls
 }
@@ -285,7 +285,7 @@ fn detect_makes_one_candidate_for_three_sessions_on_two_days() {
     let got = detect(&t);
     assert_eq!(got.len(), 1, "{got:?}");
     assert!(
-        got[0].0.ends_with(RELEASE) && got[0].0.contains("3개 세션"),
+        got[0].0.ends_with(RELEASE) && got[0].0.contains("3개 세션·2일·2개 프로젝트"),
         "{got:?}"
     );
     assert_eq!(got[0].1, "active");
@@ -362,7 +362,7 @@ fn detect_is_idempotent_capped_per_run_and_skips_overlaps() {
     // tool1's four steps make two overlapping windows: one candidate
     let tool1: Vec<_> = second
         .iter()
-        .filter(|(text, _)| text.contains("tool1 "))
+        .filter(|(text, _)| text.contains("tool1.sh "))
         .collect();
     assert_eq!(tool1.len(), 1, "{second:?}");
 }

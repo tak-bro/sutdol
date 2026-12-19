@@ -496,7 +496,7 @@ pub fn routines(con: &Connection, skills: &[String]) -> rusqlite::Result<usize> 
             continue;
         }
         let text = sanitize(&format!(
-            "스킬 없이 {}개 세션·{}일·{}개 프로젝트에서 되풀이한 작업을 스킬로 만든다: {routine}",
+            "스킬로 만든다 — {}개 세션·{}일·{}개 프로젝트에서 스킬 없이 되풀이: {routine}",
             s.sessions.len(),
             s.days.len(),
             s.projects.len()

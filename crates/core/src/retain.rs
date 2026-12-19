@@ -109,7 +109,7 @@ fn call_steps(name: &str, inp: Option<&Value>) -> Vec<String> {
             .filter_map(|c| c.get(1).map(|m| bash_steps(m.as_str())))
             .flatten()
             .collect(),
-        n if n.starts_with("mcp__") => vec![clip(n, 80).to_string()],
+        n if n.starts_with("mcp__") => vec![clip(n, 60).to_string()],
         _ => Vec::new(),
     }
 }

@@ -114,7 +114,7 @@ observations: active 46 · candidate 99 · winner 0 · promoted 0 · retired 0
    - `skill:<name>` → 그 SKILL.md `## Learned` 에 PR, CI 초록이면 자동 머지 → `promoted`
    - `project:<name>` → 그 프로젝트 `MEMORY.md` `## Learned` 에 바로 씀 → `promoted`
    - `tool:`·`bash:`·`hook:` → `IMPROVE_REPO` 체크아웃의 `claude/rules/learned.md` draft PR(사람이 머지) → `proposed` → 머지되면 `promoted`, 닫으면 `declined`
-6. **새 스킬 후보** — retain 은 사람이 친 턴마다 돈 명령을 프로그램·서브커맨드로만 남긴다(`gh pr create` — 친 글은 남기지 않는다). 같은 세 단계가 연달아 3 세션·2 일에 슬래시 커맨드·스킬 없이 나오고, 설치된 `SKILL.md` 중 세 단계를 다 적은 것이 없으면 consolidate 가 `workflow` 후보로 만든다. judge 는 그것을 `LEARN_ISSUE_CMD` `--no-merge` 로만 보낸다(실행마다 하나). 교훈이 아니라서 hook 에 실리지도 착지하지도 않는다 — 사람이 이슈를 보고 스킬을 만든다. 지난 날짜는 `sutdol retain --rebuild` 로 다시 읽는다.
+6. **새 스킬 후보** — retain 은 사람이 친 턴마다 돈 명령을 프로그램·서브커맨드로만 남긴다(`gh pr create` — 친 글은 남기지 않는다. 서브커맨드는 `git`·`cargo` 처럼 그것을 갖는 프로그램과 스크립트에만 붙인다). 같은 세 단계가 연달아 3 세션·2 일에 슬래시 커맨드·스킬 없이 나오고, 설치된 `SKILL.md` 중 세 단계를 다 적은 것(순서·위치 무관)이 없으면 consolidate 가 `workflow` 후보로 만든다. judge 는 그것을 `LEARN_ISSUE_CMD` `--no-merge` 로만 보낸다(실행마다 하나). 교훈이 아니라서 hook 에 실리지도 착지하지도 않는다 — 사람이 이슈를 보고 스킬을 만든다. 지난 날짜는 `sutdol retain --rebuild` 로 다시 읽는다.
 
 판정과 착지에는 다음 조건을 적용한다.
 

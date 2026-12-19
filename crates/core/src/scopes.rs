@@ -22,6 +22,9 @@ static INTERPRETERS: LazyLock<Regex> = LazyLock::new(|| {
 static SCRIPT: LazyLock<Regex> =
     LazyLock::new(|| compile(r"\.(?:py|sh|bash|zsh|js|mjs|cjs|ts|rb|pl)$", ""));
 static CE: LazyLock<Regex> = LazyLock::new(|| compile(r"[ce]", ""));
+/// A heredoc operator (not `<<<`, not a shift like `1<<2`) and its marker.
+static HEREDOC: LazyLock<Regex> =
+    LazyLock::new(|| compile(r#"(?<!<)<<-?[ \t]*(['"]?)([A-Za-z_]\w*)\1"#, ""));
 static SUB: LazyLock<Regex> = LazyLock::new(|| compile(r"\A[a-z][a-z0-9-]{0,30}\z", ""));
 
 /// Programs that read, print, glue or move files: they say nothing about which routine a turn ran, and between its steps they would
@@ -43,6 +46,40 @@ const GIT_READ: [&str; 9] = [
     "remote",
     "ls-files",
     "blame",
+];
+/// Programs whose first word is a subcommand (`git push`, `cargo test`). Any other program's words may be a host, a
+/// user or a file, so they never become part of a step — scripts excepted (`team.sh ticket`), see `bash_steps`.
+const SUBCOMMANDS: [&str; 30] = [
+    "git",
+    "gh",
+    "cargo",
+    "npm",
+    "pnpm",
+    "yarn",
+    "bun",
+    "npx",
+    "bunx",
+    "docker",
+    "kubectl",
+    "go",
+    "uv",
+    "pip",
+    "pip3",
+    "make",
+    "just",
+    "brew",
+    "xcrun",
+    "swift",
+    "flutter",
+    "gradle",
+    "gradlew",
+    "terraform",
+    "aws",
+    "gcloud",
+    "rustup",
+    "deno",
+    "tmux",
+    "launchctl",
 ];
 /// Programs whose second word picks the action (`gh pr create`, `npm run build`).
 const TWO_LEVEL: [&str; 6] = ["gh", "npm", "pnpm", "yarn", "bun", "docker"];
@@ -123,13 +160,36 @@ const KEYWORDS: [&str; 22] = [
 /// A segment opening with one of these is a loop or case header: its words are names and patterns.
 const HEADERS: [&str; 4] = ["for", "case", "select", "function"];
 
-/// Each quoted span (single or double, across lines too) -> `''`: a message, a script or a JSON body is data, and the
-/// separators inside it split nothing.
+/// Drops each heredoc body (the lines after its operator up to the marker line); the command around it stays.
+fn strip_heredocs(cmd: &str) -> String {
+    let mut out = String::with_capacity(cmd.len());
+    let mut lines = cmd.split('\n');
+    while let Some(line) = lines.next() {
+        out.push_str(line);
+        out.push('\n');
+        let markers: Vec<String> = HEREDOC
+            .captures_iter(line)
+            .filter_map(Result::ok)
+            .filter_map(|c| c.get(2).map(|m| m.as_str().to_string()))
+            .collect();
+        for marker in markers {
+            lines.by_ref().find(|l| l.trim() == marker);
+        }
+    }
+    out
+}
+
+/// Each quoted span (single or double, across lines too) -> `''`, and each `#` comment dropped: a message, a script or
+/// a JSON body is data, and the separators inside it split nothing.
 fn unquote(cmd: &str) -> String {
     let mut out = String::with_capacity(cmd.len());
     let mut chars = cmd.chars();
     while let Some(c) = chars.next() {
         match c {
+            '#' if out.is_empty() || out.ends_with(char::is_whitespace) => {
+                chars.by_ref().find(|&n| n == '\n');
+                out.push('\n');
+            }
             '\\' => {
                 out.push(c);
                 out.extend(chars.next());
@@ -159,16 +219,12 @@ fn unquote(cmd: &str) -> String {
 
 /// The steps a Bash command takes, one per segment: the program and its subcommand (two words for `TWO_LEVEL`), with
 /// `NOISE` programs, read-only git, shell setup and keywords left out. Quoted text is data, and a heredoc's body too
-/// (the command ends at its marker line). A subcommand is a bare lowercase word, so a path, flag, quoted message or
+/// (the command goes on after its marker line). A subcommand is a bare lowercase word, so a path, flag, quoted message or
 /// `feat/x` branch never becomes a step.
 pub fn bash_steps(cmd: &str) -> Vec<String> {
-    let cmd = unquote(cmd);
-    let cmd = match cmd.find("<<") {
-        Some(i) => &cmd[..cmd[i..].find('\n').map_or(cmd.len(), |j| i + j)],
-        None => &cmd[..],
-    };
+    let cmd = unquote(&strip_heredocs(cmd));
     let mut out = Vec::new();
-    for seg in segments(cmd) {
+    for seg in segments(&cmd) {
         let words = split(seg);
         if words.first().is_some_and(|w| HEADERS.contains(w)) {
             continue;
@@ -187,7 +243,9 @@ pub fn bash_steps(cmd: &str) -> Vec<String> {
         let named = rest
             .first()
             .is_some_and(|w| basename(w.trim_matches(&['\'', '"', '(', ')'][..])) == name);
-        let mut args = if named { &rest[1..] } else { &[][..] };
+        // a subcommand only where the program has them, or a script's first word (`team.sh ticket`)
+        let takes = SUBCOMMANDS.contains(&name.as_str()) || found(&SCRIPT, &name);
+        let mut args = if named && takes { &rest[1..] } else { &[][..] };
         while name == "git" && args.len() >= 2 && matches!(args[0], "-C" | "-c") {
             args = &args[2..];
         }
@@ -319,6 +377,22 @@ mod tests {
                 "while read l; do ./tools/x.sh tab; done < f",
                 vec!["x.sh tab"],
             ),
+            ("ssh prod-db uptime", vec!["ssh"]),
+            (
+                "mysql prod -e 'select 1' && passwd hunter",
+                vec!["mysql", "passwd"],
+            ),
+            (
+                "git commit -F - <<EOF\nmsg; rm x\nEOF\ngit push -u origin HEAD",
+                vec!["git commit", "git push"],
+            ),
+            (
+                "cat <<-'END' > f\nbody\n  END\ncargo test",
+                vec!["cargo test"],
+            ),
+            ("grep x <<< \"$v\" && gh pr create", vec!["gh pr create"]),
+            ("echo $((1<<2)) && cargo build", vec!["cargo build"]),
+            ("# don't push yet\ngit push", vec!["git push"]),
             ("", vec![]),
         ] {
             assert_eq!(bash_steps(cmd), want, "{cmd}");
