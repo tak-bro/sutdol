@@ -79,6 +79,10 @@ if [ "$STAGE" = real ]; then   # AC-8: retain over the real last 3 finished days
         "${PROG[@]}" retain --today "$RTODAY" >"$RT/$side/stdout.txt" 2>"$RT/$side/stderr.txt"
     [ $? -eq 0 ] || { sed -n 1,5p "$RT/$side/stderr.txt"; die "side $side failed"; }
   done
+  # sutdol skips Claude Code's re-read notice on purpose (README "learn loop") and real transcripts carry it, so the
+  # frozen learn.py side drops those rows before the compare (only this stage reads real transcripts). The phrase is
+  # retain.rs REREAD_NOTICE (keep in sync); events.text is clipped at 600 chars, Rust sees the whole first line.
+  sqlite3 "$RT/a/state/learn.db" "DELETE FROM events WHERE kind = 'error' AND instr(substr(text || char(10), 1, instr(text || char(10), char(10))), 'unchanged since you read it (same size and mtime) — use that copy') > 0" || die "could not drop the re-read notices from the learn.py side"
   for side in a b; do "$HERE/diff-learn/dump.sh" "$RT/$side/state/learn.db" events days >"$RT/$side.dump"; done
   n=$(awk '$0=="== events"{on=1;next} /^== /{on=0} on' "$RT/a.dump" | grep -vc '^(no ')
   [ "$n" -gt 0 ] || die "no events on the real days: nothing was compared"

@@ -38,6 +38,9 @@ const BODY_KEYS: [&str; 10] = [
     "body",
 ];
 
+// keep in sync with scripts/diff-learn.sh (the `real` stage drops the same rows from the learn.py side)
+const REREAD_NOTICE: &str = "unchanged since you read it (same size and mtime) — use that copy";
+
 static SHELL_ECHO: LazyLock<Regex> = LazyLock::new(|| {
     compile(
         r"\AShellError: Command failed with exit code \d+:?\s*\z",
@@ -91,6 +94,16 @@ pub fn call_context(block: &Value) -> String {
 fn code_mode_noise(tid: &str, text: &str) -> bool {
     (tid.starts_with("repl_") && text.starts_with("File has not been read yet."))
         || (tid.starts_with("repl-error-") && found(&SHELL_ECHO, text))
+}
+
+/// Claude Code's re-read guard: reading a file (or a task's output file) again with the same size and mtime answers an
+/// error row whose first line says so, under any tool id (Read, Edit's read, a Code Mode read). Nothing failed — the
+/// model already holds that copy — so it is no event. Deliberately unlike learn.py: on 2026-12-10..17 these rows were
+/// 1,071 of 7,741 error events and became six lessons about a non-failure (README "learn loop").
+fn reread_notice(text: &str) -> bool {
+    text.lines()
+        .next()
+        .is_some_and(|l| l.contains(REREAD_NOTICE))
 }
 
 /// One transcript's rows in order -> its events on the wanted days.
@@ -244,7 +257,7 @@ impl<'a> SessionWalk<'a> {
             }
             let tid = b.get("tool_use_id").map_or_else(String::new, py_str);
             let text = result_text(b.get("content"));
-            if code_mode_noise(&tid, &text) || text.starts_with(REJECTED) {
+            if code_mode_noise(&tid, &text) || reread_notice(&text) || text.starts_with(REJECTED) {
                 continue; // a rejected tool use is a correction (HumanTurns), not an error
             }
             let (name, ctx, prog) = self.calls.get(&tid).cloned().unwrap_or_default();
@@ -445,6 +458,35 @@ mod tests {
     }
 
     #[test]
+    fn reread_notice_cases() {
+        let tail = " — use that copy. If it is no longer in your context, retry the same Read and it will go through.";
+        // the three shapes seen in transcripts: a bare Read, a Code Mode Read error, an edit helper's read
+        for text in [
+            format!("SKILL.md unchanged since you read it (same size and mtime){tail}"),
+            format!(
+                "Error: /w/a/SKILL.md: SKILL.md unchanged since you read it (same size and mtime){tail}"
+            ),
+            format!(
+                "Error: edit: /w/T.md: /w/T.md: T.md unchanged since you read it (same size and mtime){tail}"
+            ),
+        ] {
+            assert!(reread_notice(&text), "{text}");
+        }
+        // a real failure stays an event: other wording, or the phrase only past the first line (quoted output)
+        assert!(!reread_notice(
+            "File has been modified since read, either by the user or by a linter."
+        ));
+        assert!(!reread_notice(
+            "Exit code 1\nlog: x unchanged since you read it (same size and mtime)"
+        ));
+        assert!(!reread_notice("unchanged since you read it"));
+        // a hook or MCP error that quotes the phrase without the notice's own tail stays an event
+        assert!(!reread_notice(
+            "hook: x unchanged since you read it (same size and mtime)? retrying"
+        ));
+    }
+
+    #[test]
     fn finished_days_exclude_today_and_run_oldest_first() {
         assert_eq!(
             finished_days(Some("2026-11-08"), 3).unwrap(),
@@ -506,6 +548,22 @@ mod tests {
             short_id(&["sess", "h1correction:bash:-", "correction"])
         );
         assert_eq!(c.context, "rtk gh pr view 12");
+    }
+
+    #[test]
+    fn a_reread_notice_is_no_event_but_a_stale_write_is() {
+        let t = |s: &str| format!("2026-11-07T10:0{s}:00Z");
+        let notice = "SKILL.md unchanged since you read it (same size and mtime) — use that copy. If it is no longer in your context, retry the same Read and it will go through.";
+        let (out, _) = rows(&[
+            json!({"type": "assistant", "timestamp": t("1"), "message": {"content": [
+                {"type": "tool_use", "id": "r1", "name": "Read", "input": {"file_path": "/w/SKILL.md"}},
+                {"type": "tool_use", "id": "w1", "name": "Write", "input": {"file_path": "/w/SKILL.md"}}]}}),
+            json!({"type": "user", "timestamp": t("2"), "message": {"content": [
+                {"type": "tool_result", "tool_use_id": "r1", "is_error": true, "content": notice},
+                {"type": "tool_result", "tool_use_id": "w1", "is_error": true, "content": "File has been modified since read, either by the user or by a linter. Read it again before attempting to write it."}]}}),
+        ]);
+        assert_eq!(out.len(), 1, "{out:?}");
+        assert_eq!(out[0].context, "Write {\"file_path\": \"/w/SKILL.md\"}");
     }
 
     struct NoModel;
