@@ -94,10 +94,10 @@ pub fn prevention(sig: &str) -> Option<(&'static str, &'static str)> {
 }
 
 /// Use the same tool names as PreToolUse. Never show a command-specific fix on every shell call.
-fn target(e: &retain::Event) -> Option<String> {
-    let scopes: Vec<String> = serde_json::from_str(&e.scopes).ok()?;
+fn target(raw: &str) -> Option<String> {
+    let scopes: Vec<String> = serde_json::from_str(raw).ok()?;
     scopes.into_iter().find(|s| {
-        s.starts_with("bash:")
+        (s.starts_with("bash:") && crate::redact::scrub(s) == *s)
             || matches!(
                 s.as_str(),
                 "tool:Edit" | "tool:Write" | "tool:Read" | "tool:REPL"
@@ -116,21 +116,13 @@ pub fn run(
     if !complete {
         return Err("incomplete input, local lessons unchanged".into());
     }
-    // Refuse links to another database, especially the parent model-driven state.
-    if cfg.state_dir.is_symlink()
-        || ["learn.db", "exposures.jsonl", "shown"]
-            .iter()
-            .any(|name| cfg.state_dir.join(name).is_symlink())
-    {
-        return Err("refusing linked local state".into());
-    }
     let mut con = connect(&cfg.state_dir)?;
     let tx = con.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let now = utc_stamp();
     let mut added = 0;
     for e in &events {
         let matched = if e.kind == "error" {
-            prevention(&e.sig).zip(target(e))
+            prevention(&e.sig).zip(target(&e.scopes))
         } else {
             None
         };
@@ -173,15 +165,29 @@ pub fn run(
             [day],
         )?;
     }
-    let new = tx.execute("UPDATE observations SET status='active',updated=? WHERE status='candidate'
-        AND id IN (SELECT v.obs FROM evidence v JOIN facts f ON v.fact=f.id GROUP BY v.obs HAVING COUNT(DISTINCT f.session)>=2)",[&now])?;
+    let new = tx.execute(
+        "UPDATE observations SET status='active',updated=? WHERE status='candidate'
+         AND id IN (SELECT v.obs FROM evidence v JOIN facts f ON v.fact=f.id
+                    GROUP BY v.obs HAVING COUNT(DISTINCT f.session)>=2)",
+        [&now],
+    )?;
+    // Expired exposures must not manufacture another verdict on an unchanged rerun.
+    crate::act::cleanup(cfg, crate::clock::utc_now());
     let retired = super::score(cfg, &tx)?;
     tx.commit()?;
     let ready = write_index(&con, cfg, true)?;
-    crate::act::cleanup(cfg, crate::clock::utc_now());
     println!(
         "local: {added} new events · {new} new trials · {ready} recall entries · {} retired",
         retired.len()
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn program_scopes_cannot_carry_recognized_credentials() {
+        let scope = format!("bash:ghp_{}", "x".repeat(32));
+        assert!(super::target(&serde_json::json!([scope]).to_string()).is_none());
+    }
 }

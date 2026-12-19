@@ -96,7 +96,12 @@ fn trial(failing_arm: &str, expected: &str) {
         .split('"')
         .nth(1)
         .unwrap();
-    let mut rows = String::new();
+    // The first sample also has expired exposures. They must disappear before scoring.
+    cli(&["--today", "2024-10-02", "--days", "1"], "");
+    let mut rows = format!(
+        r#"{{"ts":"2024-10-01T10:00:00Z","session":"expired","obs":"{obs}","arm":"holdout"}}
+"#
+    );
     for (day, today) in [("2024-11-07", "2024-11-08"), ("2024-11-08", "2024-11-09")] {
         for arm in ["treat", "holdout"] {
             for i in 0..15 {
@@ -132,5 +137,33 @@ fn trial(failing_arm: &str, expected: &str) {
     assert!(init.contains("local hook") && init.contains("local run"));
     assert!(!root.join("state/learn.db").exists());
     assert!(!root.join("model-called").exists());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn local_hook_ignores_a_link_back_to_the_parent_state() {
+    let root = std::env::temp_dir().join(format!("sutdol-link-{}", nonce()));
+    fs::create_dir_all(&root).unwrap();
+    std::os::unix::fs::symlink(&root, root.join("local")).unwrap();
+    fs::write(
+        root.join("recall.json"),
+        r#"{"scopes":{"tool:Edit":[{"id":"a","text":"parent"}]}}"#,
+    )
+    .unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_sutdol"))
+        .env_clear()
+        .env("LEARN_STATE_DIR", &root)
+        .args(["local", "hook"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let _ =
+        child.stdin.take().unwrap().write_all(
+            br#"{"hook_event_name":"PreToolUse","session_id":"fresh","tool_name":"Edit"}"#,
+        );
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success() && out.stdout.is_empty());
+    assert!(!root.join("exposures.jsonl").exists());
     fs::remove_dir_all(root).unwrap();
 }

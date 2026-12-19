@@ -202,6 +202,18 @@ fn doctor() -> ExitCode {
 fn local(args: &[String]) -> ExitCode {
     let mut cfg = scan::source_config();
     cfg.state_dir.push("local");
+    // A local hook must never follow a link back into the model-driven trial state.
+    if cfg.state_dir.is_symlink()
+        || ["learn.db", "recall.json", "exposures.jsonl", "shown"]
+            .iter()
+            .any(|name| cfg.state_dir.join(name).is_symlink())
+    {
+        if args.first().is_some_and(|arg| arg == "hook") {
+            return ExitCode::SUCCESS;
+        }
+        eprintln!("sutdol local: refusing linked local state");
+        return ExitCode::FAILURE;
+    }
     match args.first().map(String::as_str) {
         Some("hook") => return hook(&args[1..], &cfg),
         Some("init") if args.len() == 1 => return init(&cfg, true),
