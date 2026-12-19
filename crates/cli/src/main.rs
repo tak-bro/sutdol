@@ -1,6 +1,6 @@
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: sutdol [--version | --help]\n       sutdol retain [--today YYYY-MM-DD] [--days N] [--rebuild]\n       sutdol consolidate | judge | status\n       sutdol run [--today YYYY-MM-DD] [--days N]\n       sutdol hook [--codex]      (an agent hook: JSON payload on stdin)";
+const USAGE: &str = "usage: sutdol [--version | --help]\n       sutdol retain [--today YYYY-MM-DD] [--days N] [--rebuild]\n       sutdol consolidate | judge | status\n       sutdol run [--today YYYY-MM-DD] [--days N]\n       sutdol hook [--codex]      (an agent hook: JSON payload on stdin)\n       sutdol init | doctor       (what to paste where; what is missing)";
 
 /// learn.py's flags (`--today`, `--days`, `--rebuild`), parsed like its argparse.
 #[derive(Debug, Default, Clone, PartialEq)]
@@ -164,10 +164,39 @@ fn hook(args: &[String]) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+/// `sutdol init`: the hook settings and a daily schedule for this binary, printed (nothing written).
+fn init() -> ExitCode {
+    let bin = std::env::current_exe().map_or_else(
+        |_| "sutdol".to_string(),
+        |p| p.to_string_lossy().into_owned(),
+    );
+    let cfg = sutdol_core::config::Config::from_env();
+    print!("{}", sutdol_core::setup::init_text(&bin, &cfg.state_dir));
+    ExitCode::SUCCESS
+}
+
+/// `sutdol doctor`: one `ok|warn|fail <check> — <detail>` line per prerequisite; exit 1 when one fails.
+fn doctor() -> ExitCode {
+    let cfg = sutdol_core::config::Config::from_env();
+    let home = std::path::PathBuf::from(std::env::var("HOME").unwrap_or_default());
+    let path = std::env::var("PATH").unwrap_or_default();
+    let checks = sutdol_core::setup::doctor(&cfg, &home, &path);
+    for c in &checks {
+        println!("{:<4} {} — {}", c.level, c.name, c.detail);
+    }
+    if checks.iter().any(|c| c.level == "fail") {
+        ExitCode::from(1)
+    } else {
+        ExitCode::SUCCESS
+    }
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("hook") => hook(&args[1..]),
+        Some("init") if args.len() == 1 => init(),
+        Some("doctor") if args.len() == 1 => doctor(),
         Some("--version" | "-V") => {
             println!("sutdol {}", sutdol_core::VERSION);
             ExitCode::SUCCESS

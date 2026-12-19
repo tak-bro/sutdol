@@ -21,6 +21,7 @@ pub mod redact;
 pub mod retain;
 pub mod runner;
 pub mod scopes;
+pub mod setup;
 pub mod signature;
 pub mod source;
 pub mod status;
