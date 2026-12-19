@@ -220,3 +220,42 @@ fn the_stage_order_does_not_depend_on_the_model() {
         fs::remove_dir_all(root).unwrap();
     }
 }
+
+/// A caller chooses a command from `--help` alone: every command has an entry, and the exit codes are spelled out.
+#[test]
+fn help_describes_every_command_and_the_exit_codes() {
+    let root = root("help");
+    let out = sutdol(&root, &["--help"]);
+    assert_eq!(out.status.code(), Some(0));
+    let help = text(&out.stdout);
+    for cmd in [
+        "scan",
+        "status",
+        "impact",
+        "doctor",
+        "demo",
+        "init",
+        "run",
+        "retain",
+        "consolidate",
+        "judge",
+        "local",
+        "hook",
+    ] {
+        assert!(
+            help.lines()
+                .any(|l| l == format!("  {cmd}") || l.starts_with(&format!("  {cmd} "))),
+            "no entry for {cmd}"
+        );
+    }
+    assert!(help.contains("Exit codes: 0 done, 1 failed while running, 2 usage error."));
+    assert!(help.contains("run --strict"));
+    assert!(out.stderr.is_empty());
+
+    // with no argument the short usage is still what comes back
+    let bare = sutdol(&root, &[]);
+    assert_eq!(bare.status.code(), Some(0));
+    assert!(text(&bare.stdout).starts_with("usage: sutdol [--version | --help]"));
+    assert!(!root.join("state").exists(), "--help wrote state");
+    fs::remove_dir_all(root).unwrap();
+}

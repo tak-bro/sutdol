@@ -5,6 +5,43 @@ use std::process::ExitCode;
 
 const USAGE: &str = "usage: sutdol [--version | --help]\n       sutdol local [run] [--today YYYY-MM-DD] [--days N]\n       sutdol local init | local hook [--codex] | local impact | impact\n       sutdol scan [--today YYYY-MM-DD] [--days N] [--details | --rules]\n       sutdol demo               (offline A/B examples)\n       sutdol retain [--today YYYY-MM-DD] [--days N] [--rebuild]\n       sutdol consolidate | judge | status\n       sutdol run [--today YYYY-MM-DD] [--days N] [--strict]\n       sutdol hook [--codex]      (an agent hook: JSON payload on stdin)\n       sutdol init | doctor       (what to paste where; what is missing)";
 
+/// `sutdol --help`: what each command does, whether it writes, and what the exit codes mean. A caller picks a
+/// command from this text alone, so every command has a line here (scripts/agent-score.sh select checks that).
+const HELP: &str = "\
+A/B-tested memory for coding agents. Contract for callers: docs/agent-contract.md
+
+Read only (write nothing):
+  scan [--today YYYY-MM-DD] [--days N] [--details | --rules]
+                 rank the failures that recur in local transcripts; no model, no state
+  status         counts by stage and the lessons under test
+  impact         how often a mistake recurs with a lesson shown and hidden
+  doctor         check each prerequisite; exit 1 when a line starts with fail
+  demo           offline A/B examples from synthetic counts
+  init           print the hook settings and a daily schedule to paste
+
+Write state under LEARN_STATE_DIR (safe to run again):
+  run [--today YYYY-MM-DD] [--days N] [--strict]
+                 retain, consolidate and judge, once each, always in that order
+  retain [--today YYYY-MM-DD] [--days N] [--rebuild]
+                 read transcripts into events and facts; calls the model
+  consolidate    turn new facts into one-line lessons; calls the model
+  judge          score the trials; land winners in MEMORY.md or a draft pull request
+  local [run] [--today YYYY-MM-DD] [--days N]
+                 the same loop with fixed advice and no model, in LEARN_STATE_DIR/local
+  local init | local impact
+                 init and impact for the local loop
+
+Inside an agent session:
+  hook [--codex] show or hold out lessons for the JSON payload on stdin; records what it showed;
+                 prints one JSON line or nothing and always exits 0
+  local hook [--codex]
+                 the hook for the local loop
+
+Exit codes: 0 done, 1 failed while running, 2 usage error.
+After exit 1 or 2, stderr ends with a fix: line (what to change) and a retry: line (whether running again
+gives another answer). run exits 0 even when a stage failed: use run --strict to get exit 1 and a partial:
+line naming each stage's result.";
+
 /// learn.py's flags (`--today`, `--days`, `--rebuild`), parsed like its argparse.
 #[derive(Debug, Default, Clone, PartialEq)]
 struct Flags {
@@ -351,8 +388,12 @@ fn main() -> ExitCode {
             println!("sutdol {}", sutdol_core::VERSION);
             ExitCode::SUCCESS
         }
-        None | Some("--help" | "-h") => {
+        None => {
             println!("{USAGE}");
+            ExitCode::SUCCESS
+        }
+        Some("--help" | "-h") => {
+            println!("sutdol {}\n{HELP}", sutdol_core::VERSION);
             ExitCode::SUCCESS
         }
         Some(cmd @ ("retain" | "consolidate" | "judge" | "run" | "status")) => {

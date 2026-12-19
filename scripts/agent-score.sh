@@ -43,6 +43,7 @@ harness() {
         ;;
       present)
         local bad="" n=0
+        set -f # evidence is a list of test names, never a glob
         for name in $(printf '%s' "$evidence" | tr -d '`' | tr ',' ' '); do
           n=$((n + 1))
           if grep -Fxq "$name" <<<"$list"; then
@@ -52,6 +53,7 @@ harness() {
             bad="$bad $name"
           fi
         done
+        set +f
         if [ "$n" -eq 0 ]; then
           gap "$el" "present without a test"
         elif [ -n "$bad" ]; then
@@ -209,18 +211,56 @@ boundary() {
     tests::strict_summary_names_every_stage_and_flags_failures_and_model_errors
 }
 
-todo() { gap "$1" "axis not built yet"; }
+COMMANDS="scan status impact doctor demo init run retain consolidate judge local hook"
+
+# A caller can pick the right command from the help text alone, and the docs agents read agree with it.
+select_axis() {
+  build || return
+  sandbox select || return
+  local cmd line help missing=""
+  STATE=$T/s-state
+  call --help
+  help=$OUT
+  [ "$CODE" -eq 0 ] || gap help "--help exits $CODE"
+  for cmd in $COMMANDS; do
+    # the entry's own words: its line without the command and its [flags], plus the deeper-indented lines under it
+    line=$(awk -v c="$cmd" '
+      found && /^        +[^ ]/ { print; next }
+      found { exit }
+      $0 ~ "^  " c "( |$)" { found = 1; sub("^  " c, ""); gsub(/\[[^]]*\]/, ""); print }' <<<"$help" | tr '\n' ' ')
+    if [ "$(wc -w <<<"$line" | tr -d ' ')" -ge 4 ]; then
+      ok "help:$cmd" "described"
+    else
+      gap "help:$cmd" "--help does not say what it does"
+    fi
+    grep -q "\`sutdol $cmd" llms.txt || missing="$missing $cmd"
+  done
+  if [ -z "$missing" ]; then ok llms.txt "lists every command"; else gap llms.txt "does not list:$missing"; fi
+  for line in "Exit codes: 0 done, 1 failed while running, 2 usage error" "fix:" "retry:" "run --strict"; do
+    grep -qF -- "$line" <<<"$help" || gap help "--help does not mention '$line'"
+  done
+  for line in llms.txt README.md README.ko.md CONTRIBUTING.md docs/design.ko.md; do
+    if grep -q 'agent-contract.md' "$line"; then ok "$line" "points at the contract"; else gap "$line" "no pointer to docs/agent-contract.md"; fi
+  done
+  grep -q -- '--strict' llms.txt || gap llms.txt "does not mention run --strict"
+  # "Read only" in the help is a promise: none of these may create the state directory.
+  for cmd in scan status impact doctor demo init; do
+    STATE=$T/ro-$cmd
+    call "$cmd"
+    if [ -e "$STATE" ]; then gap "read-only:$cmd" "created $STATE"; else ok "read-only:$cmd" "wrote no state"; fi
+  done
+}
 
 case $AXIS in
   harness) harness ;;
   errors) errors ;;
   boundary) boundary ;;
-  select) todo select ;;
+  select) select_axis ;;
   all)
     harness
     errors
     boundary
-    todo select
+    select_axis
     ;;
   *)
     echo "usage: scripts/agent-score.sh [harness|errors|boundary|select|all]"

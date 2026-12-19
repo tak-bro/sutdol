@@ -177,6 +177,9 @@ sutdol can file a candidate through `LEARN_ISSUE_CMD` with `--no-merge`. It crea
 `scan` and `local run` default to 14 days and accept 1–365. The scan calendar appears for windows up to 31 days.
 `run` and `retain` default to 3 days.
 
+`sutdol --help` says what each command does and whether it writes. A failed command ends stderr with a `fix:` line
+and a `retry:` line. What an agent calling sutdol can rely on is in the [agent contract](docs/agent-contract.md).
+
 ## Configuration
 
 All settings are environment variables. The defaults below apply when unset.

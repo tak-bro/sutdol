@@ -62,14 +62,20 @@ retry: same error until the fix, then safe to run again
   unknown instead of promising the same result.
 - `sutdol run` keeps the reference behaviour: it exits 0, prints one `self-improve: <stage> failed: Error: …` line per
   failed stage and runs the next stage anyway.
-- `sutdol run --strict` runs the same way and then tells the caller whether all the work was done. When a stage
-  failed, or finished with model calls that gave no answer, it exits 1 after a line such as
-  `partial: retain ok, consolidate degraded (model errors 2), judge failed`, followed by `fix:` and `retry:`. A stage
-  this machine is configured not to run shows as `skipped`: the `partial:` line is still printed, so "nothing ran"
-  never looks like "all done", but the exit code stays 0. When several stages failed, `fix:` speaks about the first. A scheduled agent should call
-  this form.
+- `sutdol run --strict` runs the same way and then tells the caller whether all the work was done. A scheduled agent
+  should call this form. When a stage failed, or finished with model calls that gave no answer, it exits 1 after a
+  line such as `partial: retain ok, consolidate degraded (model errors 2), judge failed`, followed by `fix:` and
+  `retry:`. When several stages failed, `fix:` speaks about the first.
+- A stage this machine is configured not to run shows as `skipped` on that `partial:` line, so "nothing ran" never
+  looks like "all done". The exit code stays 0.
 - `sutdol hook` is the other exception: it runs inside an agent session, so on any input it exits 0 and prints either one
   JSON line or nothing.
 
 Running a command again is safe: `retain` stores only rows it does not have yet, and a lesson lands once per
 observation id.
+
+## Choosing a command
+
+`sutdol --help` has one entry per command, grouped by what it touches: commands that write nothing, commands that
+write state under `LEARN_STATE_DIR`, and the hook that runs inside an agent session. It ends with the exit codes.
+`llms.txt` lists the same commands.
