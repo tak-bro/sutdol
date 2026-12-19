@@ -1,0 +1,43 @@
+# Agent contract
+
+sutdol is called by coding agents as often as by people: a scheduled agent runs `sutdol run`, a session hook runs
+`sutdol hook`, and an agent debugging its own memory runs `sutdol doctor` or `sutdol status`. This page states what
+those callers can rely on. `scripts/agent-score.sh` checks every line of it and prints `gaps=<n>` last.
+
+## A workflow, not an agent
+
+The next step is always decided by code. `sutdol run` is retain, then consolidate, then judge, in that order, once
+each. A model is called inside consolidate and retain to write text under a JSON schema. It is given no tools, its
+answer never chooses the next step, and a failed or empty answer only leaves that step's text unwritten.
+
+The path can be drawn in advance, so a model-owned loop would add cost and variance and take away the reproducible
+A/B verdict. The loop row below is therefore absent on purpose.
+
+## Harness elements
+
+Each element of an agent harness is either present, with tests that prove it, or absent, with the reason.
+
+<!-- harness:start -->
+| element | status | evidence |
+|---|---|---|
+| loop | absent | The stage order is fixed in code and a model answer never picks the next step, so there is no model-owned loop to bound. |
+| tools | present | `model::tests::argv_has_compact_schema_and_no_tools` |
+| state | present | `store::tests::creates_owner_only_db_with_every_table` |
+| history | present | `retain::tests::errors_and_corrections_become_events`, `source::claude_code::tests::walk_order_skips_subagents_observers_and_old_files` |
+| memory | present | `project_winner_lands_one_line_and_is_idempotent`, `follow_proposed_lesson_stays_in_recall_json` |
+| knowledge | present | `global_winner_opens_a_draft_pr_and_is_proposed` |
+| permission | present | `act::tests::protected_paths_match_issue_graph`, `global_unprotected_rules_dir_is_refused`, `refuse_symlinked_memory_file` |
+| limits | present | `model::tests::a_child_holding_the_pipes_cannot_outlast_the_deadline`, `hook::rotation_tests::rotating_trials_share_the_call_budget_without_starving_lower_ranks`, `refuse_over_200_lines_writes_nothing` |
+| observability | present | `setup::tests::doctor_on_an_empty_home_fails_only_what_blocks_learning`, `project_status_counts_proposed_and_declined_only_when_present` |
+<!-- harness:end -->
+
+What each row means here:
+
+- **tools**: the model call passes `--tools ""`, so the model can only return text. sutdol's own actions are its subcommands.
+- **state**: `learn.db` under `LEARN_STATE_DIR`, created owner-only.
+- **history**: the agents' own transcripts, read and never written.
+- **memory**: winning lessons in `recall.json` and in a project's `MEMORY.md`.
+- **knowledge**: lessons scoped to a skill or a global rule land in the files agents already read, through a draft pull request.
+- **permission**: sutdol never merges a pull request, writes only to protected rule paths through a pull request, and refuses symlinked memory paths.
+- **limits**: a deadline on every model call, a per-call and per-session cap on recalled lessons, a 200-line cap on `MEMORY.md`.
+- **observability**: `sutdol doctor`, `sutdol status` and `sutdol impact`.
