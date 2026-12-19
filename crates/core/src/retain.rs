@@ -372,7 +372,7 @@ pub fn run(
     n: i64,
     rebuild: bool,
 ) -> Result<Option<Report>, Box<dyn std::error::Error>> {
-    if !runner_ok(&cfg.lane_runner) {
+    if !runner_ok(cfg.lane_runner.as_deref()) {
         return Ok(None);
     }
     let days = finished_days(today, n)?;
@@ -501,7 +501,7 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    // Expected values: python3 learn.call_context / SessionWalk (agent-config 83eeea20) on the same rows.
+    // Expected values: python3 learn.call_context / SessionWalk (Python reference learn.py @ 83eeea20) on the same rows.
     #[test]
     fn call_context_shapes() {
         let bash = json!({"name": "Bash", "input": {"command": "rtk  gh pr view\n12 --token=abc API_KEY=zz"}});

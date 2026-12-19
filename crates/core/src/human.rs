@@ -232,7 +232,7 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    // Expected values: python3 SI.correction_rule / SI.clean_human / SI.HumanTurns (agent-config 83eeea20).
+    // Expected values: python3 SI.correction_rule / SI.clean_human / SI.HumanTurns (Python reference learn.py @ 83eeea20).
     #[test]
     fn each_rule_hits_and_misses() {
         let cases: &[(&str, Option<&str>)] = &[

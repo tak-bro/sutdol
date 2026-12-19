@@ -109,7 +109,7 @@ pub fn signature(text: &str, prog: &str) -> String {
 mod tests {
     use super::*;
 
-    // Expected values: python3 SI.error_line / SI.signature (agent-config 83eeea20) on the same input.
+    // Expected values: python3 SI.error_line / SI.signature (Python reference learn.py @ 83eeea20) on the same input.
     #[test]
     fn error_line_cases() {
         for (input, want) in [

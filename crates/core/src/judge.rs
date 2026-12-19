@@ -154,7 +154,7 @@ struct Prev {
 /// `cmd_judge`. Returns the decided lines (`retired <id>`), or None when this host is not the
 /// lane runner.
 pub fn run(cfg: &Config) -> Result<Option<Vec<String>>, Box<dyn std::error::Error>> {
-    if !runner_ok(&cfg.lane_runner) {
+    if !runner_ok(cfg.lane_runner.as_deref()) {
         return Ok(None);
     }
     let con = connect(&cfg.state_dir)?;
@@ -274,7 +274,7 @@ pub fn run(cfg: &Config) -> Result<Option<Vec<String>>, Box<dyn std::error::Erro
 mod tests {
     use super::*;
 
-    // Expected values: python3 learn.one_sided_p / round (agent-config 83eeea20).
+    // Expected values: python3 learn.one_sided_p / round (Python reference learn.py @ 83eeea20).
     #[test]
     fn p_value_matches_python() {
         assert_eq!(one_sided_p(0, 10, 0, 10), 1.0);

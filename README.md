@@ -21,7 +21,7 @@ sutdol --version                           # sutdol 0.1.0
 필요한 것:
 
 - **`claude` CLI** — 교훈 문장(사실 추출·관찰 정리)을 쓰는 모델. 기본 `claude -p`, 모델은 `LEARN_MODEL`(기본 `haiku`). 다른 명령은 `IMPROVE_MODEL_CMD`.
-- **agent-config 체크아웃** — 승격 PR 을 여는 레포. 기본 `~/workspace/tak-bro/agent-config`(`AGENT_CONFIG`·`IMPROVE_REPO` 로 바꾼다).
+- **착지 레포(선택)** — skill 교훈·전역 규칙·이슈를 여는 체크아웃. `IMPROVE_REPO`(없으면 `AGENT_CONFIG`). 둘 다 없으면 그 착지는 꺼지고 project 교훈만 `MEMORY.md` 에 쓴다.
 - **`gh` 로그인** — skill 승격 PR(자동 머지)과 전역 규칙 draft PR 을 연다.
 - **learn-recall 훅** — agent-config `claude/hooks/learn-recall.py`. 세션마다 교훈을 holdout 으로 나눠 주입하고 노출을 기록한다. 이 훅이 없으면 판정할 노출이 없어 winner 가 나오지 않는다.
 
@@ -108,7 +108,7 @@ LEARN_HOLDOUT_PCT=50 sutdol run   # holdout 비율 (0~90, 기본 30)
 | `LEARN_MODEL` | `haiku` | 교훈을 쓰는 모델 |
 | `LEARN_HOLDOUT_PCT` | `30` | holdout 비율 (0~90) |
 | `IMPROVE_MODEL_CMD` | `claude -p` | 모델 호출 명령 |
-| `AGENT_CONFIG` · `IMPROVE_REPO` | `~/workspace/tak-bro/agent-config` | 승격 PR 을 여는 레포 |
+| `IMPROVE_REPO` · `AGENT_CONFIG` | 없음 | 승격 PR 을 여는 레포(`IMPROVE_REPO` 우선). 없으면 skill·전역·이슈 착지를 건너뛴다 |
 | `IMPROVE_BASE` | `origin/main` | 승격 PR 의 base |
 | `CLAUDE_PROJECTS_DIR` | `~/.claude/projects` | Claude Code 트랜스크립트·프로젝트 메모리 |
 | `SUTDOL_SOURCES` | `claude,codex,pi` | 읽을 에이전트 |
@@ -117,7 +117,7 @@ LEARN_HOLDOUT_PCT=50 sutdol run   # holdout 비율 (0~90, 기본 30)
 | `SUTDOL_MEMORY` | 켜짐 | `0` 이면 memory 착지 끔 |
 | `LEARN_ISSUE_CMD` | agent-config `issue-graph.py` | 버그·설정 관찰을 이슈로 |
 | `CI_CMD` · `GH_CMD` · `NOTIFY_CMD` | `bash .github/ci/run.sh all` · `gh` · `hwip notify` | 승격 CI · GitHub · 알림 |
-| `LANE_RUNNER` | `louis-lemon` | 레인 호스트 이름 — 다른 호스트에서는 retain·consolidate·judge 가 아무것도 하지 않는다 |
+| `LANE_RUNNER` | 없음 | 레인 호스트 이름 — 정하면 다른 호스트에서는 retain·consolidate·judge 가 아무것도 하지 않는다. 없으면 어느 호스트든 돈다 |
 
 ## 로드맵
 

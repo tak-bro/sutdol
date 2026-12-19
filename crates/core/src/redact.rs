@@ -205,7 +205,7 @@ mod tests {
         }
     }
 
-    // Expected values below are python3 output of SI.redact / learn.scrub on the same input (agent-config 83eeea20).
+    // Expected values below are python3 output of SI.redact / learn.scrub on the same input (Python reference learn.py @ 83eeea20).
     #[test]
     fn redact_hides_vendor_keys_and_keeps_lookalikes() {
         for (input, want) in [

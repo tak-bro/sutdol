@@ -401,7 +401,7 @@ pub struct Report {
 
 /// `cmd_consolidate`. `Ok(None)` = this host is not the lane runner (nothing happens).
 pub fn run(cfg: &Config, model: &dyn Model) -> Result<Option<Report>, Box<dyn std::error::Error>> {
-    if !runner_ok(&cfg.lane_runner) {
+    if !runner_ok(cfg.lane_runner.as_deref()) {
         return Ok(None);
     }
     let mut con = connect(&cfg.state_dir)?;
@@ -438,7 +438,7 @@ pub fn run(cfg: &Config, model: &dyn Model) -> Result<Option<Report>, Box<dyn st
 mod tests {
     use super::*;
 
-    // Expected values: python3 learn.sanitize / consolidate_prompt (agent-config 83eeea20).
+    // Expected values: python3 learn.sanitize / consolidate_prompt (Python reference learn.py @ 83eeea20).
     #[test]
     fn sanitize_strips_markup_and_refuses_risky_text() {
         let fence = "`".repeat(3);

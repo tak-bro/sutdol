@@ -86,6 +86,13 @@ fn argv_of(prog: &str, args: &[&str]) -> Vec<String> {
         .collect()
 }
 
+/// The landing checkout, or why there is none.
+pub(crate) fn repo(cfg: &Config) -> Result<&Path, String> {
+    cfg.improve_repo
+        .as_deref()
+        .ok_or_else(|| "no landing checkout (IMPROVE_REPO / AGENT_CONFIG unset)".to_string())
+}
+
 /// SI.git: an error carries `git <cmd>: <last 300 chars of stderr>`.
 pub(crate) fn git(
     cfg: &Config,
@@ -93,11 +100,11 @@ pub(crate) fn git(
     cwd: Option<&Path>,
     check: bool,
 ) -> Result<Proc, String> {
-    let r = proc_run(
-        &argv_of("git", args),
-        cwd.unwrap_or(&cfg.improve_repo),
-        86_400,
-    )?;
+    let cwd = match cwd {
+        Some(c) => c,
+        None => repo(cfg)?,
+    };
+    let r = proc_run(&argv_of("git", args), cwd, 86_400)?;
     if check && r.code != 0 {
         return Err(format!("git {}: {}", args[0], why(&r, 300)));
     }
@@ -152,7 +159,7 @@ pub(crate) fn fetch_base(cfg: &Config) -> Result<(), String> {
 /// SI.open_worktree: branch `self-improve/<name>` in `<repo>-wt-self-improve/<name>`, leftovers removed first.
 pub(crate) fn open_worktree(cfg: &Config, name: &str) -> Result<(PathBuf, String), String> {
     let branch = format!("self-improve/{name}");
-    let root = cfg.improve_repo.to_string_lossy();
+    let root = repo(cfg)?.to_string_lossy();
     let wt = PathBuf::from(format!("{}-wt-self-improve", root.trim_end_matches('/'))).join(name);
     close_worktree(cfg, &wt, &branch);
     if let Some(dir) = wt.parent() {
@@ -433,7 +440,7 @@ fn regular_skill(root: &Path, rel: &str) -> bool {
 
 /// learn.py `skill_target`: `skill:<name>` -> the SKILL.md path (agent-skills first), None when absent or protected.
 fn skill_target(cfg: &Config, name: &str) -> Option<String> {
-    let root = &cfg.improve_repo;
+    let root = cfg.improve_repo.as_deref()?;
     let word = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
     if name.is_empty() || !name.chars().all(word) {
         return None;
@@ -565,13 +572,15 @@ fn route_issue(cfg: &Config, con: &Connection, obs: &Obs) -> rusqlite::Result<(b
     );
     let mut argv: Vec<String> = match &cfg.issue_cmd {
         Some(cmd) => split(cmd).into_iter().map(String::from).collect(),
-        None => vec![
-            "python3".into(),
-            cfg.improve_repo
-                .join("claude/tools/issue-graph.py")
-                .to_string_lossy()
-                .into_owned(),
-        ],
+        None => match repo(cfg) {
+            Ok(root) => vec![
+                "python3".into(),
+                root.join("claude/tools/issue-graph.py")
+                    .to_string_lossy()
+                    .into_owned(),
+            ],
+            Err(e) => return Ok((false, e)),
+        },
     };
     // `--` before the text: argparse then reads a sentence starting with "--" as the positional, not an option (so the
     // positional goes last; everything after `--` is positional).
@@ -603,10 +612,26 @@ fn failures(con: &Connection, obs_id: &str) -> rusqlite::Result<i64> {
     )
 }
 
+/// Whether landing `obs` needs the checkout: a project lesson lands in MEMORY.md, and an issue needs it only for the
+/// default capture command (`LEARN_ISSUE_CMD` unset).
+fn needs_checkout(cfg: &Config, obs: &Obs) -> bool {
+    let kind = obs
+        .scope
+        .split_once(':')
+        .map_or(obs.scope.as_str(), |(k, _)| k);
+    let project = cfg.memory && kind == "project" && obs.kind == "lesson";
+    let issue =
+        matches!(kind, "hook" | "tool" | "bash") && matches!(obs.kind.as_str(), "bug" | "config");
+    !project && !(issue && cfg.issue_cmd.is_some())
+}
+
 /// learn.py `act_on` -> a decision line, or None when nothing happened.
 fn act_on(cfg: &Config, con: &Connection, obs: &Obs) -> rusqlite::Result<Option<String>> {
     let (kind, name) = obs.scope.split_once(':').unwrap_or((&obs.scope, ""));
     let project = cfg.memory && kind == "project" && obs.kind == "lesson" && obs.status == "winner";
+    if needs_checkout(cfg, obs) && cfg.improve_repo.is_none() {
+        return Ok(None); // nothing to land in: stays a winner (or active) until a checkout is set
+    }
     let global = cfg.memory
         && matches!(kind, "tool" | "bash" | "hook")
         && obs.kind == "lesson"
@@ -676,6 +701,11 @@ pub fn act_all(cfg: &Config, con: &Connection) -> rusqlite::Result<Vec<String>> 
             })
         })?
         .collect::<Result<_, _>>()?;
+    if cfg.improve_repo.is_none() && acting.iter().any(|o| needs_checkout(cfg, o)) {
+        eprintln!(
+            "learn: no IMPROVE_REPO — skill and global-rule landings wait, and issues too unless LEARN_ISSUE_CMD is set (project lessons still land)"
+        );
+    }
     let mut decided = Vec::new();
     for obs in acting {
         // A pending winner may have been guarded since its last landing attempt.
@@ -763,6 +793,38 @@ pub fn cleanup(cfg: &Config, now: i64) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_repo_landings_need_the_checkout() {
+        let cfg = |issue: Option<&str>| {
+            let mut c = Config::from_lookup(|_| None);
+            c.issue_cmd = issue.map(String::from);
+            c
+        };
+        let obs = |scope: &str, kind: &str| Obs {
+            id: "o".into(),
+            scope: scope.into(),
+            text: "t".into(),
+            kind: kind.into(),
+            status: "winner".into(),
+        };
+        let (plain, custom) = (cfg(None), cfg(Some("capture-issue")));
+        assert!(!needs_checkout(&plain, &obs("project:alpha", "lesson")));
+        assert!(needs_checkout(&plain, &obs("skill:orch", "lesson")));
+        assert!(
+            needs_checkout(&plain, &obs("bash:gh", "lesson")),
+            "global rule"
+        );
+        assert!(
+            needs_checkout(&plain, &obs("bash:gh", "bug")),
+            "default issue capture lives in the checkout"
+        );
+        assert!(
+            !needs_checkout(&custom, &obs("tool:Bash", "config")),
+            "LEARN_ISSUE_CMD needs no checkout"
+        );
+        assert!(needs_checkout(&custom, &obs("skill:orch", "lesson")));
+    }
+
     use super::*;
 
     #[test]

@@ -6,13 +6,17 @@
 set -uo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/.." && pwd)
-AGENT_CONFIG=${AGENT_CONFIG:-$HOME/workspace/tak-bro/agent-config}
+# The reference checkout: AGENT_CONFIG, else an agent-config clone next to this repository's main checkout.
+MAIN=$(git -C "$ROOT" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) && MAIN=$(dirname "$MAIN") || MAIN=$ROOT
+AGENT_CONFIG=${AGENT_CONFIG:-$MAIN/../agent-config}
 # The Python side is a frozen reference: it runs from this agent-config commit (learn.py is retired on agent-config main),
 # not from the working checkout. AGENT_CONFIG below then points at the extracted tree, so learn.py, learn-recall.py and
 # issue-graph.py's protected list all come from the ref.
 LEARN_PY_REF=${LEARN_PY_REF:-83eeea20cea2270f2b0bf8977570265ddafce345}
 PIN=
 KEEP_T=
+T=   # the temp dirs cleanup removes: never taken from the environment
+RT=
 cleanup() { [ -n "$PIN" ] && rm -rf "$PIN"; [ -n "${RT:-}" ] && rm -rf "$RT"; [ -n "${T:-}" ] && [ -z "$KEEP_T" ] && rm -rf "$T"; return 0; }
 trap cleanup EXIT
 SUTDOL=$ROOT/target/debug/sutdol
@@ -30,7 +34,7 @@ pin_python() {
   fi
   git -C "$AGENT_CONFIG" cat-file -e "$LEARN_PY_REF^{commit}" 2>/dev/null ||
     { echo "diff-learn: ref $LEARN_PY_REF not in $AGENT_CONFIG (git fetch?)"; exit 1; }
-  PIN=$(mktemp -d "${TMPDIR:-/tmp}/diff-learn-ref.XXXXXX")
+  PIN=$(mktemp -d "${TMPDIR:-/tmp}/diff-learn-ref.XXXXXX") || { echo "diff-learn: mktemp failed"; exit 1; }
   local try step
   for try in 1 2; do
     step=archive
@@ -64,7 +68,7 @@ fi
 if [ "$STAGE" = real ]; then   # AC-8: retain over the real last 3 finished days, read-only, never the real state dir
   pin_python
   (cd "$ROOT" && cargo build --release -q) || die "cargo build --release failed"
-  RT=$(mktemp -d "${TMPDIR:-/tmp}/diff-learn-real.XXXXXX")
+  RT=$(mktemp -d "${TMPDIR:-/tmp}/diff-learn-real.XXXXXX") || die "mktemp failed"
   RHOST=$(/usr/sbin/scutil --get LocalHostName 2>/dev/null || hostname -s)
   RTODAY=$(date -u +%Y-%m-%d)
   mkdir -p "$RT/repo"
@@ -96,7 +100,7 @@ if [ "$STAGE" != self-test ]; then
   (cd "$ROOT" && cargo build -q) || die "cargo build failed"
 fi
 
-T=$(mktemp -d "${TMPDIR:-/tmp}/diff-learn.XXXXXX")
+T=$(mktemp -d "${TMPDIR:-/tmp}/diff-learn.XXXXXX") || die "mktemp failed"
 if [ -n "${DIFF_LEARN_KEEP:-}" ]; then echo "diff-learn: keeping $T"; KEEP_T=1; fi
 mkdir -p "$T/projects" "$T/repo"   # the model runs with IMPROVE_REPO as its cwd
 python3 "$HERE/diff-learn/fixture.py" "$T/projects" ${DIFF_LEARN_EMPTY:+empty}

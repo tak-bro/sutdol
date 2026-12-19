@@ -17,4 +17,4 @@ if "--" in args:
     args = [args[0], args[i + 1]] + args[1:i] + args[i + 2:]
 with open(os.environ["ISSUE_LOG"], "a") as f:
     f.write(json.dumps(args) + "\n")
-print("created https://github.com/tak-bro/agent-config/issues/9")
+print("created https://github.com/example/agent-config/issues/9")

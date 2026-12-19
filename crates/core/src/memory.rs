@@ -224,7 +224,7 @@ pub(crate) fn propose_global(cfg: &Config, con: &Connection, obs: &Obs) -> (bool
 
 fn propose(cfg: &Config, con: &Connection, obs: &Obs) -> Result<String, String> {
     check_text(obs)?;
-    let root = &cfg.improve_repo;
+    let root = crate::act::repo(cfg)?;
 
     if is_protected_worktree_missing(root) || !is_protected(root, GLOBAL_TARGET) {
         return Err(format!(
@@ -413,7 +413,7 @@ fn follow_one(cfg: &Config, con: &Connection, id: &str) -> Result<Option<String>
         return Ok(Some(format!("winner {id} (proposed without url)")));
     };
     let view = ["pr", "view", &url, "--json", "state", "-q", ".state"];
-    let r = gh(cfg, &view, &cfg.improve_repo);
+    let r = gh(cfg, &view, crate::act::repo(cfg)?);
     if r.code != 0 {
         return Err(why(&r, 200));
     }

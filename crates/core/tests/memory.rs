@@ -411,7 +411,7 @@ impl Gx {
 
     fn run(&self, memory: &str, gh: &Path) -> Vec<String> {
         let mut c = self.fx.cfg(memory);
-        c.improve_repo = self.repo.clone();
+        c.improve_repo = Some(self.repo.clone());
         c.gh_cmd = gh.to_string_lossy().into_owned();
         let con = connect(&self.fx.state).unwrap();
         act_all(&c, &con).unwrap()
@@ -555,6 +555,31 @@ fn global_off_switch_proposes_nothing() {
     assert!(g.fx.failed("obs-g-1").is_empty());
 }
 
+/// No landing checkout: global, skill and issue landings wait (still winner / active, no failed attempt spent), the
+/// project lesson still lands.
+#[test]
+fn no_landing_checkout_keeps_repo_winners_and_still_lands_project() {
+    let g = Gx::new(true, true);
+    g.fx.pdir("-Users-x-workspace-alpha");
+    g.fx.seed("obs-s-1", "skill:orch", "lesson", "winner");
+    let stub = g.stub("", false);
+    let mut c = g.fx.cfg("1");
+    c.improve_repo = None;
+    c.gh_cmd = stub.to_string_lossy().into_owned();
+    let con = connect(&g.fx.state).unwrap();
+    let decided = act_all(&c, &con).unwrap();
+    for id in ["obs-g-1", "obs-s-1"] {
+        assert_eq!(g.fx.status(id), "winner", "{id}");
+        assert!(g.fx.failed(id).is_empty(), "{id}: no attempt spent");
+    }
+    assert!(g.gh_log().is_empty(), "no PR without a checkout");
+    assert_eq!(
+        g.fx.status(ID),
+        "promoted",
+        "project lesson lands: {decided:?}"
+    );
+}
+
 // ---- slice 03: follow proposed PRs, recall while proposed ----
 
 use sutdol_core::memory::follow_proposed;
@@ -597,7 +622,7 @@ impl Gx {
 
     fn follow(&self, memory: &str, gh: &Path) -> Vec<String> {
         let mut c = self.fx.cfg(memory);
-        c.improve_repo = self.repo.clone();
+        c.improve_repo = Some(self.repo.clone());
         c.gh_cmd = gh.to_string_lossy().into_owned();
         let con = connect(&self.fx.state).unwrap();
         follow_proposed(&c, &con)
@@ -848,26 +873,28 @@ fn review_changed_lesson_needs_new_trial() {
 fn trial(status: &str) -> (Fx, rusqlite::Connection, Config) {
     let fx = Fx::new();
     let mut cfg = fx.cfg("1");
-    cfg.lane_runner = std::process::Command::new("/usr/sbin/scutil")
-        .args(["--get", "LocalHostName"])
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .map(|o| String::from_utf8(o.stdout).unwrap().trim().to_owned())
-        .unwrap_or_else(|| {
-            String::from_utf8(
-                std::process::Command::new("hostname")
-                    .output()
-                    .unwrap()
-                    .stdout,
-            )
-            .unwrap()
-            .split('.')
-            .next()
-            .unwrap()
-            .trim()
-            .to_owned()
-        });
+    cfg.lane_runner = Some(
+        std::process::Command::new("/usr/sbin/scutil")
+            .args(["--get", "LocalHostName"])
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8(o.stdout).unwrap().trim().to_owned())
+            .unwrap_or_else(|| {
+                String::from_utf8(
+                    std::process::Command::new("hostname")
+                        .output()
+                        .unwrap()
+                        .stdout,
+                )
+                .unwrap()
+                .split('.')
+                .next()
+                .unwrap()
+                .trim()
+                .to_owned()
+            }),
+    );
     let db = connect(&fx.state).unwrap();
     db.execute("UPDATE observations SET status=?", [status])
         .unwrap();
