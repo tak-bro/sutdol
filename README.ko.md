@@ -61,12 +61,12 @@ observations: active 46 · candidate 99 · winner 0 · promoted 0 · retired 0
 ### 벤치마크
 
 실제 세션 스냅샷(Claude Code 트랜스크립트 13,415개 2.28 GB, 최대 파일 497 MB + Codex 221 MB + pi 34 MB)에서
-`sutdol retain --days 14`, Apple M3 Max 16코어, 3회 중앙값(`scripts/bench.sh`). 두 버전의 출력 행은 바이트까지 같다(11,976행).
+`sutdol retain --days 14`, Apple M3 Max 16코어, 3회 중앙값(`scripts/bench.sh`). 출력 행은 이 변경이 없는 main 빌드와 같다(10,577행).
 
 | 버전 | 시간 | 최대 메모리 |
 |---|---|---|
 | 0.1.0 스트리밍 전 | 50.06 s | 10.32 GB |
-| 현재 | **3.89 s** (12.9배) | **246 MB** (42배) |
+| 현재 | **3.85 s** (13.0배) | **241 MB** (43배) |
 
 트랜스크립트를 통째로 올리지 않고 줄 단위로 읽고, 최대 8 스레드가 파일 단위로 병렬 처리하며(결과는 목록 순서로 합친다),
 비밀 마스킹이 필요한 리터럴이 없는 정규식은 건너뛴다.
@@ -166,7 +166,7 @@ scripts/diff-learn.sh <retain|facts|consolidate|recall|judge|act|run|real|all>
 
 harness 는 `LEARN_PY_REF`(기본 83eeea20…, correction guard 가 든 agent-config main)의 agent-config 와 비교한다(agent-config 에서 learn.py 는 은퇴했다).
 
-동결된 learn.py 와 일부러 다른 곳 셋(diff 가 깨져도 되돌려 맞추지 않는다): sanitize 가 서식 문자(bidi·tag·U+034F·variation selector)도 지운다, 이슈 capture 문장 앞에 `--` 를 둔다(하네스 스텁이 비교용 로그에서 Python 꼴로 되돌린다), `load_live`·`status` 정렬에 마지막 tie-break 를 둔다. 그 밖에 `SUTDOL_MEMORY` 를 켜면 act·run 도 일부러 갈라진다(아래 memory 층) — harness 는 sutdol 쪽을 `SUTDOL_MEMORY=0` 으로 돌린다.
+동결된 learn.py 와 일부러 다른 곳 넷(diff 가 깨져도 되돌려 맞추지 않는다): sanitize 가 서식 문자(bidi·tag·U+034F·variation selector)도 지운다, 이슈 capture 문장 앞에 `--` 를 둔다(하네스 스텁이 비교용 로그에서 Python 꼴로 되돌린다), `load_live`·`status` 정렬에 마지막 tie-break 를 둔다, 첫 줄이 Claude Code 재읽기 알림(`… unchanged since you read it (same size and mtime) …`)인 오류 row 는 이벤트로 거두지 않는다(첫 줄만 본다 — 뒷줄의 같은 문구는 인용된 출력이라 남긴다) — 실패가 아니라 "이미 읽은 사본을 써라"는 안내다(12-10~17 오류 이벤트 7,741건 중 1,071건, 그걸로 교훈 6개가 생겼다). `real` 은 learn.py 쪽 DB 에서 그 row 를 지운 뒤 비교한다. 그 밖에 `SUTDOL_MEMORY` 를 켜면 act·run 도 일부러 갈라진다(아래 memory 층) — harness 는 sutdol 쪽을 `SUTDOL_MEMORY=0` 으로 돌린다.
 
 - `retain`~`act`: 단계별 픽스처 트리에서 learn.db 표·recall.json·스텁 로그를 비교한다.
 - `run`: 같은 픽스처에서 양쪽이 `run` 을 한 번 돌려 DB·recall.json·로그·stdout·stderr 를 비교한다.

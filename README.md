@@ -64,12 +64,12 @@ flowchart LR
 
 `sutdol retain --days 14` on a frozen snapshot of real sessions: 13,415 Claude Code transcripts (2.28 GB, largest file
 497 MB) plus Codex (221 MB) and pi (34 MB) sessions. Apple M3 Max, 16 cores, macOS 27, median of 3 runs
-(`scripts/bench.sh`). The output rows are byte-identical between the two versions (11,976 rows).
+(`scripts/bench.sh`). The output rows are identical to a main-branch build without these changes (10,577 rows).
 
 | version | wall time | peak memory |
 |---|---|---|
 | 0.1.0 before streaming | 50.06 s | 10.32 GB |
-| current | **3.89 s** (12.9×) | **246 MB** (42×) |
+| current | **3.85 s** (13.0×) | **241 MB** (43×) |
 
 What changed: transcripts stream a line at a time instead of loading whole, up to 8 threads walk them in parallel
 (results merged in listing order), and the secret scrubber skips each regex whose required literal is absent.
