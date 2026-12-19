@@ -102,7 +102,7 @@ fn code_mode_noise(tid: &str, text: &str) -> bool {
 /// Claude Code's re-read guard: reading a file (or a task's output file) again with the same size and mtime answers an
 /// error row whose first line says so, under any tool id (Read, Edit's read, a Code Mode read). Nothing failed — the
 /// model already holds that copy — so it is no event. Deliberately unlike learn.py: on 2026-12-10..17 these rows were
-/// 1,071 of 7,741 error events and became six lessons about a non-failure (README.ko.md "learn loop").
+/// 1,071 of 7,741 error events and became six lessons about a non-failure (docs/design.ko.md "learn loop").
 fn reread_notice(text: &str) -> bool {
     text.lines()
         .next()

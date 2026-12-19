@@ -5,7 +5,8 @@
 ## Docs
 
 - [README](README.md): what sutdol does, quickstart, how it works, benchmark, configuration, FAQ
-- [README (Korean)](README.ko.md): Korean documentation with design details
+- [README (Korean)](README.ko.md): the same introduction in Korean, plus state files, troubleshooting and settings
+- [Design notes (Korean)](docs/design.ko.md): the learn loop, the memory layer, agent sources and the parity harness against the Python reference
 - [CONTRIBUTING](CONTRIBUTING.md): build, test and parity checks for contributors
 - [SECURITY](SECURITY.md): how to report a vulnerability, what data sutdol stores
 
