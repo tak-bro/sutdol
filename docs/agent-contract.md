@@ -41,3 +41,30 @@ What each row means here:
 - **permission**: sutdol never merges a pull request, writes only to protected rule paths through a pull request, and refuses symlinked memory paths.
 - **limits**: a deadline on every model call, a per-call and per-session cap on recalled lessons, a 200-line cap on `MEMORY.md`.
 - **observability**: `sutdol doctor`, `sutdol status` and `sutdol impact`.
+
+## Failed calls
+
+A call that fails keeps the error line it always had, then adds two lines on stderr:
+
+```text
+sutdol: retain failed: Invalid isoformat string: 'nope'
+fix: pass --today as YYYY-MM-DD, a UTC date such as 2026-12-19
+retry: same error until the fix, then safe to run again
+```
+
+- `fix:` names what to change: a flag value, a path, an environment variable, or the next command to run.
+- `retry:` says whether calling again unchanged gives another answer. It does only when the cause is outside the
+  call, such as another sutdol process holding the state.
+- Exit 2 is a usage error: the usage text sits between the error line and `fix:`, and nothing ran.
+- Exit 1 is a failure while running. `sutdol doctor` keeps its `ok|warn|fail` lines on stdout and adds the two
+  lines on stderr when a check fails.
+- `fix:` falls back to `sutdol doctor` for an error sutdol does not recognise, and `retry:` then says the cause is
+  unknown instead of promising the same result.
+- `sutdol run` keeps the reference behaviour: it exits 0, prints one `self-improve: <stage> failed: Error: …` line per
+  failed stage and runs the next stage anyway. Run the failed stage on its own (`sutdol retain`, `sutdol consolidate`,
+  `sutdol judge`) to get its exit code, `fix:` and `retry:`.
+- `sutdol hook` is the other exception: it runs inside an agent session, so on any input it exits 0 and prints either one
+  JSON line or nothing.
+
+Running a command again is safe: `retain` stores only rows it does not have yet, and a lesson lands once per
+observation id.

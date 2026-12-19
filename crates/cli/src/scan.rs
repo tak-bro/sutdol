@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::process::ExitCode;
 use sutdol_core::{config::Config, redact::scrub, retain};
 
-use super::{USAGE, composite_source, parse_flags};
+use super::{USAGE, composite_source, hint, parse_flags};
 
 #[derive(Default)]
 struct Evidence<'a> {
@@ -176,6 +176,7 @@ pub(super) fn run(args: &[String]) -> ExitCode {
         Ok(days) => days,
         Err(e) => {
             eprintln!("sutdol scan: {e}\n{USAGE}");
+            hint::usage();
             return ExitCode::from(2);
         }
     };
@@ -189,6 +190,7 @@ pub(super) fn run(args: &[String]) -> ExitCode {
             }
             if rules && !complete {
                 eprintln!("sutdol scan: no rules exported from incomplete input");
+                hint::failure("incomplete input", &cfg.state_dir);
                 return ExitCode::FAILURE;
             }
             let start = &days[0];
@@ -206,6 +208,7 @@ pub(super) fn run(args: &[String]) -> ExitCode {
         }
         Err(e) => {
             eprintln!("sutdol scan: {e}");
+            hint::failure(&e.to_string(), &cfg.state_dir);
             ExitCode::FAILURE
         }
     }

@@ -1,3 +1,4 @@
+mod hint;
 mod scan;
 
 use std::process::ExitCode;
@@ -104,11 +105,12 @@ fn judge_step() -> StepResult {
 }
 
 /// A lone step errors out with exit 1 like Python's traceback.
-fn single(name: &str, r: StepResult) -> ExitCode {
+fn single(name: &str, r: StepResult, state_dir: &std::path::Path) -> ExitCode {
     match r {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("sutdol: {name} failed: {e}");
+            hint::failure(&e, state_dir);
             ExitCode::from(1)
         }
     }
@@ -145,6 +147,7 @@ fn status() -> ExitCode {
         }
         Err(e) => {
             eprintln!("sutdol: status failed: {e}");
+            hint::failure(&e.to_string(), &cfg.state_dir);
             ExitCode::from(1)
         }
     }
@@ -193,6 +196,7 @@ fn doctor() -> ExitCode {
         println!("{:<4} {} — {}", c.level, c.name, c.detail);
     }
     if checks.iter().any(|c| c.level == "fail") {
+        hint::doctor();
         ExitCode::from(1)
     } else {
         ExitCode::SUCCESS
@@ -208,6 +212,7 @@ fn local(args: &[String]) -> ExitCode {
             return ExitCode::SUCCESS;
         }
         eprintln!("sutdol local: refusing linked local state");
+        hint::failure("refusing linked local state", &cfg.state_dir);
         return ExitCode::FAILURE;
     }
     match args.first().map(String::as_str) {
@@ -225,6 +230,7 @@ fn local(args: &[String]) -> ExitCode {
         Ok(days) => days,
         Err(e) => {
             eprintln!("sutdol local: {e}\n{USAGE}");
+            hint::usage();
             return ExitCode::from(2);
         }
     };
@@ -244,12 +250,14 @@ fn local(args: &[String]) -> ExitCode {
         eprintln!(
             "sutdol local: missing transcript directory. Check SUTDOL_SOURCES and agent paths."
         );
+        hint::no_transcripts();
         return ExitCode::FAILURE;
     }
     let source = composite_source(&cfg);
     single(
         "local",
         sutdol_core::judge::local::run(&cfg, &source, &days).map_err(|e| e.to_string()),
+        &cfg.state_dir,
     )
 }
 
@@ -257,6 +265,7 @@ fn impact(cfg: &sutdol_core::config::Config) -> ExitCode {
     single(
         "impact",
         sutdol_core::judge::impact(cfg).map_err(|e| e.to_string()),
+        &cfg.state_dir,
     )
 }
 
@@ -285,18 +294,21 @@ fn main() -> ExitCode {
         Some(cmd @ ("retain" | "consolidate" | "judge" | "run" | "status")) => {
             if let Err(e) = parse_flags(cmd, &args[1..]) {
                 eprintln!("sutdol {cmd}: error: {e}\n{USAGE}");
+                hint::usage();
                 return ExitCode::from(2);
             }
+            let state = Config::from_env().state_dir;
             match cmd {
-                "retain" => single("retain", retain_step(&flags_of(&args[1..]))),
-                "consolidate" => single("consolidate", consolidate_step()),
-                "judge" => single("judge", judge_step()),
+                "retain" => single("retain", retain_step(&flags_of(&args[1..])), &state),
+                "consolidate" => single("consolidate", consolidate_step(), &state),
+                "judge" => single("judge", judge_step(), &state),
                 "run" => run(&flags_of(&args[1..])),
                 _ => status(),
             }
         }
         Some(other) => {
             eprintln!("sutdol: unknown argument: {other}\n{USAGE}");
+            hint::usage();
             ExitCode::from(2)
         }
     }

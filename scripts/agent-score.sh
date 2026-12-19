@@ -4,10 +4,12 @@
 # One line per check ("ok" or "GAP"), last line "gaps=<n>". Exit 0 only when gaps=0.
 # The contract it scores is docs/agent-contract.md.
 set -uo pipefail
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/.." || exit 1
 AXIS=${1:-all}
 DOC=docs/agent-contract.md
 GAPS=0
+T=
+trap '[ -n "$T" ] && rm -rf "$T"' EXIT
 ok() { echo "ok   $1 — $2"; }
 gap() { echo "GAP  $1 — $2"; GAPS=$((GAPS + 1)); }
 
@@ -43,7 +45,7 @@ harness() {
         local bad="" n=0
         for name in $(printf '%s' "$evidence" | tr -d '`' | tr ',' ' '); do
           n=$((n + 1))
-          if printf '%s\n' "$list" | grep -Fxq "$name"; then
+          if grep -Fxq "$name" <<<"$list"; then
             names="$names $name"
             count=$((count + 1))
           else
@@ -64,14 +66,13 @@ harness() {
   if [ "$count" -gt 0 ]; then
     local out passed
     # shellcheck disable=SC2086 # the names are split on purpose
-    out=$(cargo test --workspace --locked -q -- --exact $names 2>&1)
-    if [ $? -ne 0 ]; then
+    if ! out=$(cargo test --workspace --locked -q -- --exact $names 2>&1); then
       gap harness "an evidence test fails"
       return
     fi
     passed=$(printf '%s\n' "$out" | sed -n 's/^test result: ok\. \([0-9]*\) passed.*/\1/p' | awk '{s += $1} END {print s + 0}')
     local unique
-    unique=$(printf '%s\n' $names | sort -u | wc -l | tr -d ' ')
+    unique=$(tr ' ' '\n' <<<"$names" | sed '/^$/d' | sort -u | wc -l | tr -d ' ')
     if [ "$passed" -eq "$unique" ]; then
       ok harness "$passed evidence tests pass"
     else
@@ -80,16 +81,89 @@ harness() {
   fi
 }
 
+BIN=${SUTDOL_BIN:-target/debug/sutdol}
+build() {
+  if [ -n "${SUTDOL_BIN:-}" ]; then
+    [ -x "$BIN" ] && return 0
+    gap build "SUTDOL_BIN is not an executable: $BIN"
+    return 1
+  fi
+  cargo build --locked -q || { gap build "cargo build failed"; return 1; }
+}
+
+# Runs sutdol in an empty home: no transcripts, no model, no state. Sets OUT, ERR and CODE.
+call() {
+  local out_file=$T/out err_file=$T/err
+  env -i HOME="$T/home" PATH=/usr/bin:/bin LEARN_STATE_DIR="$STATE" CLAUDE_PROJECTS_DIR="$T/none" \
+    CODEX_SESSIONS_DIR="$T/none" PI_CODING_AGENT_SESSION_DIR="$T/none" IMPROVE_MODEL_CMD=false \
+    "$BIN" "$@" >"$out_file" 2>"$err_file" </dev/null
+  CODE=$?
+  OUT=$(cat "$out_file")
+  ERR=$(cat "$err_file")
+}
+
+# failing <name> <exit> <first stderr line starts with> <fix must mention> -- <args>
+# A failed call keeps its error line and then says what to change and whether a retry gives another answer.
+failing() {
+  local name=$1 want=$2 first=$3 mention=$4 why="" fix
+  [ "${5:-}" = -- ] || { gap "$name" "probe is missing its -- separator"; return; }
+  shift 5
+  call "$@"
+  fix=$(printf '%s\n' "$ERR" | grep '^fix: ' | head -1)
+  [ "$CODE" -eq "$want" ] || why="$why exit $CODE not $want;"
+  case $(printf '%s\n' "$ERR" | head -1) in
+    "$first"*) ;;
+    *) why="$why first line is not '$first';" ;;
+  esac
+  [ "$(printf '%s' "$fix" | wc -w | tr -d ' ')" -ge 4 ] || why="$why no fix: line;"
+  case $fix in
+    *"$mention"*) ;;
+    *) why="$why fix: does not mention '$mention';" ;;
+  esac
+  grep -q '^retry: ' <<<"$ERR" || why="$why no retry: line;"
+  if [ -z "$why" ]; then ok "$name" "exit $want, fix and retry"; else gap "$name" "${why% }"; fi
+}
+
+errors() {
+  build || return
+  T=$(mktemp -d "${TMPDIR:-/tmp}/agent-score.XXXXXX") || { gap errors "mktemp failed"; return; }
+  mkdir -p "$T/home"
+  STATE=$T/state
+  failing unknown-command 2 "sutdol: unknown argument: bogus" "sutdol --help" -- bogus
+  failing bad-flag 2 "sutdol run: error: --days: invalid int value: 'x'" "sutdol --help" -- run --days x
+  failing local-usage 2 "sutdol local: " "sutdol --help" -- local bogus
+  failing scan-usage 2 "sutdol scan: " "sutdol --help" -- scan --bogus
+  failing bad-date 1 "sutdol: retain failed: Invalid isoformat string: 'nope'" "YYYY-MM-DD" -- retain --today nope
+  failing no-transcripts 1 "sutdol local: missing transcript directory" "SUTDOL_SOURCES" -- local
+  failing doctor 1 "" "fail" -- doctor
+  grep -q '^fail ' <<<"$OUT" || gap doctor "no fail line on stdout"
+  STATE=$T/corrupt
+  mkdir -p "$STATE"
+  echo garbage >"$STATE/learn.db"
+  failing status-corrupt 1 "sutdol: status failed: file is not a database" "learn.db" -- status
+  failing judge-corrupt 1 "sutdol: judge failed: file is not a database" "learn.db" -- judge
+  failing impact-corrupt 1 "sutdol: impact failed: file is not a database" "learn.db" -- impact
+  STATE=$T/linked
+  mkdir -p "$STATE" "$T/elsewhere"
+  ln -s "$T/elsewhere" "$STATE/local"
+  failing local-linked 1 "sutdol local: refusing linked local state" "symlink" -- local
+  # The hook runs inside an agent session: whatever it is fed, it says nothing and exits 0.
+  STATE=$T/state
+  local hook_out
+  if hook_out=$(printf 'not json' | env -i HOME="$T/home" PATH=/usr/bin:/bin LEARN_STATE_DIR="$STATE" "$BIN" hook 2>&1) && [ -z "$hook_out" ]; then ok hook "bad input: silent, exit 0"; else gap hook "bad input is not silent"; fi
+  if hook_out=$(printf '{}' | env -i HOME="$T/home" PATH=/usr/bin:/bin LEARN_STATE_DIR="$STATE" "$BIN" hook 2>&1) && [ -z "$hook_out" ]; then ok hook-empty "no lesson to show: silent, exit 0"; else gap hook-empty "an empty payload is not silent"; fi
+}
+
 todo() { gap "$1" "axis not built yet"; }
 
 case $AXIS in
   harness) harness ;;
-  errors) todo errors ;;
+  errors) errors ;;
   boundary) todo boundary ;;
   select) todo select ;;
   all)
     harness
-    todo errors
+    errors
     todo boundary
     todo select
     ;;
