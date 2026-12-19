@@ -166,6 +166,11 @@ fn strict_run_exits_one_and_names_each_stage() {
         Some("partial: retain skipped, consolidate skipped, judge skipped")
     );
 
+    // --strict in the place of a missing --today value does not make a broken command run
+    let broken = sutdol(&clean, &["run", "--today", "--strict", "2026-11-08"]);
+    assert_eq!(broken.status.code(), Some(2));
+    assert!(text(&broken.stdout).is_empty());
+
     // --strict is run's flag only
     assert_eq!(
         sutdol(&clean, &["judge", "--strict"]).status.code(),

@@ -81,6 +81,20 @@ fn parse_flags(cmd: &str, args: &[String]) -> Result<Flags, String> {
     Ok(flags)
 }
 
+/// Where `--strict` stands as a flag of its own. A `--strict` in the place of a `--today` or `--days` value is
+/// that value, so the command stays the usage error it would be without `--strict`.
+fn strict_at(args: &[String]) -> Option<usize> {
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--strict" => return Some(i),
+            "--today" | "--days" => i += 2,
+            _ => i += 1,
+        }
+    }
+    None
+}
+
 fn flags_of(args: &[String]) -> Flags {
     parse_flags("retain", args).expect("flags were validated")
 }
@@ -95,8 +109,9 @@ enum Stage {
     Skipped,
     /// The stage finished, but this many model calls gave no usable answer.
     Degraded(usize),
-    /// retain finished, but this many days of the window had transcripts it could not read.
-    Unread(usize),
+    /// retain finished, but this many days of the window had transcripts it could not read; the second number is
+    /// the model calls that gave no answer on the days it did read.
+    Unread(usize, usize),
 }
 
 /// What `run --strict` says about the three stages.
@@ -117,7 +132,10 @@ fn strict_summary(results: &[(&str, Result<Stage, String>)]) -> Summary {
             Ok(Stage::Done) => format!("{name} ok"),
             Ok(Stage::Skipped) => format!("{name} skipped"),
             Ok(Stage::Degraded(n)) => format!("{name} degraded (model errors {n})"),
-            Ok(Stage::Unread(n)) => format!("{name} incomplete (days unread {n})"),
+            Ok(Stage::Unread(n, 0)) => format!("{name} incomplete (days unread {n})"),
+            Ok(Stage::Unread(n, m)) => {
+                format!("{name} incomplete (days unread {n}, model errors {m})")
+            }
             Err(_) => format!("{name} failed"),
         })
         .collect();
@@ -165,7 +183,7 @@ fn retain_step(flags: &Flags) -> Result<Stage, String> {
     )
     .map(|r| match r {
         None => Stage::Skipped,
-        Some(report) if report.unread > 0 => Stage::Unread(report.unread),
+        Some(report) if report.unread > 0 => Stage::Unread(report.unread, report.model_failed),
         Some(report) if report.model_failed > 0 => Stage::Degraded(report.model_failed),
         Some(_) => Stage::Done,
     })
@@ -234,13 +252,12 @@ fn run(flags: &Flags, strict: bool) -> ExitCode {
     if !summary.bad {
         return ExitCode::SUCCESS;
     }
-    if steps.iter().any(|(_, r)| matches!(r, Ok(Stage::Unread(_)))) {
+    // one fix: and retry: pair per kind of trouble, so a second cause is never hidden behind the first
+    let any = |want: fn(&Stage) -> bool| steps.iter().any(|(_, r)| r.as_ref().is_ok_and(want));
+    if any(|s| matches!(s, Stage::Unread(..))) {
         hint::unread();
     }
-    if steps
-        .iter()
-        .any(|(_, r)| matches!(r, Ok(Stage::Degraded(_))))
-    {
+    if any(|s| matches!(s, Stage::Degraded(1..) | Stage::Unread(_, 1..))) {
         hint::model();
     }
     if let Some(e) = steps.iter().find_map(|(_, r)| r.as_ref().err()) {
@@ -409,12 +426,12 @@ fn main() -> ExitCode {
         }
         Some(cmd @ ("retain" | "consolidate" | "judge" | "run" | "status")) => {
             // `--strict` belongs to `run` alone and is not one of learn.py's flags, so it is taken out first
-            let strict = cmd == "run" && args[1..].iter().any(|a| a == "--strict");
-            let args: Vec<String> = args
-                .iter()
-                .filter(|a| !(strict && *a == "--strict"))
-                .cloned()
-                .collect();
+            let mut args = args.clone();
+            let at = (cmd == "run").then(|| strict_at(&args[1..])).flatten();
+            let strict = at.is_some();
+            if let Some(i) = at {
+                args.remove(i + 1);
+            }
             if let Err(e) = parse_flags(cmd, &args[1..]) {
                 eprintln!("sutdol {cmd}: error: {e}\n{USAGE}");
                 hint::usage();
@@ -498,7 +515,12 @@ mod tests {
         );
         // model errors alone are enough: the run did not do all its work
         assert!(strict_summary(&degraded[..2]).bad);
-        let unread = [("retain", Ok(Stage::Unread(3)))];
+        // both at once: neither number hides the other
+        assert_eq!(
+            strict_summary(&[("retain", Ok(Stage::Unread(2, 1)))]).line,
+            "partial: retain incomplete (days unread 2, model errors 1)"
+        );
+        let unread = [("retain", Ok(Stage::Unread(3, 0)))];
         assert_eq!(
             strict_summary(&unread),
             Summary {
@@ -507,6 +529,21 @@ mod tests {
                 complete: false,
             }
         );
+    }
+
+    #[test]
+    fn strict_is_a_flag_only_where_a_flag_can_stand() {
+        assert_eq!(strict_at(&s(&["--strict"])), Some(0));
+        assert_eq!(
+            strict_at(&s(&["--today", "2026-11-08", "--strict", "--days", "3"])),
+            Some(2)
+        );
+        assert_eq!(strict_at(&s(&["--days=3", "--strict"])), Some(1));
+        // here it is the value --today is missing: the command must stay a usage error
+        assert_eq!(strict_at(&s(&["--today", "--strict", "2026-11-08"])), None);
+        assert!(parse_flags("run", &s(&["--today", "--strict", "2026-11-08"])).is_err());
+        assert_eq!(strict_at(&s(&["--days", "--strict"])), None);
+        assert_eq!(strict_at(&s(&[])), None);
     }
 
     #[test]

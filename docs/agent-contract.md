@@ -67,10 +67,12 @@ retry: same error until the fix, then safe to run again
   should call this form. It exits 1 after a `partial:` line, followed by `fix:` and `retry:`, when a stage
   - failed (`judge failed`),
   - finished with model calls that gave no answer (`retain degraded (model errors 1)`), or
-  - could not read every transcript of the window (`retain incomplete (days unread 3)`).
+  - could not read every transcript of the window (`retain incomplete (days unread 3)`, with `, model errors 1`
+    added when a model call failed in the same run).
 
-  A full line reads `partial: retain ok, consolidate degraded (model errors 2), judge failed`. When several stages
-  failed, `fix:` speaks about the first.
+  A full line reads `partial: retain ok, consolidate degraded (model errors 2), judge failed`. Each kind of trouble gets its
+  own `fix:` and `retry:` pair (unread transcripts, model calls, the first failed stage), so stderr can end with more
+  than one pair.
 - A stage this machine is configured not to run shows as `skipped` on that `partial:` line, so "nothing ran" never
   looks like "all done". The exit code stays 0.
 - `sutdol hook` is the other exception: it runs inside an agent session, so on any input it exits 0 and prints either one
