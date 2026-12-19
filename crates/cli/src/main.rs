@@ -112,6 +112,8 @@ enum Stage {
     /// retain finished, but this many days of the window had transcripts it could not read; the second number is
     /// the model calls that gave no answer on the days it did read.
     Unread(usize, usize),
+    /// judge finished, but this many winning lessons could not be written or proposed in this run.
+    Landing(usize),
 }
 
 /// What `run --strict` says about the three stages.
@@ -133,6 +135,7 @@ fn strict_summary(results: &[(&str, Result<Stage, String>)]) -> Summary {
             Ok(Stage::Skipped) => format!("{name} skipped"),
             Ok(Stage::Degraded(n)) => format!("{name} degraded (model errors {n})"),
             Ok(Stage::Unread(n, 0)) => format!("{name} incomplete (days unread {n})"),
+            Ok(Stage::Landing(n)) => format!("{name} incomplete (landings failed {n})"),
             Ok(Stage::Unread(n, m)) => {
                 format!("{name} incomplete (days unread {n}, model errors {m})")
             }
@@ -206,8 +209,14 @@ fn consolidate_step() -> Result<Stage, String> {
 /// learn.py `cmd_judge`.
 fn judge_step() -> Result<Stage, String> {
     let cfg = sutdol_core::config::Config::from_env();
+    let failures = || sutdol_core::status::landing_failures(&cfg.state_dir);
+    let before = failures();
     sutdol_core::judge::run(&cfg)
-        .map(|r| r.map_or(Stage::Skipped, |_| Stage::Done))
+        .map(|r| match (r, failures() - before) {
+            (None, _) => Stage::Skipped,
+            (Some(_), n) if n > 0 => Stage::Landing(usize::try_from(n).unwrap_or(usize::MAX)),
+            (Some(_), _) => Stage::Done,
+        })
         .map_err(|e| e.to_string())
 }
 
@@ -259,6 +268,9 @@ fn run(flags: &Flags, strict: bool) -> ExitCode {
     }
     if any(|s| matches!(s, Stage::Degraded(1..) | Stage::Unread(_, 1..))) {
         hint::model();
+    }
+    if any(|s| matches!(s, Stage::Landing(_))) {
+        hint::landing();
     }
     if let Some(e) = steps.iter().find_map(|(_, r)| r.as_ref().err()) {
         hint::failure(e, &sutdol_core::config::Config::from_env().state_dir);
@@ -515,6 +527,14 @@ mod tests {
         );
         // model errors alone are enough: the run did not do all its work
         assert!(strict_summary(&degraded[..2]).bad);
+        assert_eq!(
+            strict_summary(&[("judge", Ok(Stage::Landing(1)))]),
+            Summary {
+                line: "partial: judge incomplete (landings failed 1)".into(),
+                bad: true,
+                complete: false,
+            }
+        );
         // both at once: neither number hides the other
         assert_eq!(
             strict_summary(&[("retain", Ok(Stage::Unread(2, 1)))]).line,

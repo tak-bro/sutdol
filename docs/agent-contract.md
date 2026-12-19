@@ -68,10 +68,11 @@ retry: same error until the fix, then safe to run again
   - failed (`judge failed`),
   - finished with model calls that gave no answer (`retain degraded (model errors 1)`), or
   - could not read every transcript of the window (`retain incomplete (days unread 3)`, with `, model errors 1`
-    added when a model call failed in the same run).
+    added when a model call failed in the same run), or
+  - could not land a winning lesson in `MEMORY.md` or as a pull request (`judge incomplete (landings failed 1)`).
 
   A full line reads `partial: retain ok, consolidate degraded (model errors 2), judge failed`. Each kind of trouble gets its
-  own `fix:` and `retry:` pair (unread transcripts, model calls, the first failed stage), so stderr can end with more
+  own `fix:` and `retry:` pair (unread transcripts, model calls, landings, the first failed stage), so stderr can end with more
   than one pair.
 - A stage this machine is configured not to run shows as `skipped` on that `partial:` line, so "nothing ran" never
   looks like "all done". The exit code stays 0.
@@ -86,3 +87,6 @@ observation id.
 `sutdol --help` has one entry per command, grouped by what it touches: commands that write nothing, commands that
 write state under `LEARN_STATE_DIR`, and the hook that runs inside an agent session. It ends with the exit codes.
 `llms.txt` lists the same commands.
+
+A stage run on its own (`sutdol retain`, `sutdol consolidate`, `sutdol judge`) exits 1 only on an error. The finer
+results above (unread days, model calls without an answer, failed landings) are reported by `run --strict`.

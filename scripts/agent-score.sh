@@ -218,7 +218,8 @@ boundary() {
   fi
   passing the_stage_order_does_not_depend_on_the_model model::tests::argv_has_compact_schema_and_no_tools \
     tests::strict_summary_names_every_stage_and_flags_failures_and_model_errors \
-    strict_run_reports_a_retain_that_did_not_finish
+    strict_run_reports_a_retain_that_did_not_finish a_failed_landing_is_counted_for_strict_runs \
+    tests::strict_is_a_flag_only_where_a_flag_can_stand
 }
 
 COMMANDS="scan status impact doctor demo init run retain consolidate judge local hook"

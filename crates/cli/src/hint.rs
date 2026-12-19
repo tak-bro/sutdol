@@ -41,6 +41,16 @@ pub fn unread() {
     eprintln!("retry: safe: the next run reads the open days again");
 }
 
+/// After `sutdol run --strict` when judge could not land a winning lesson.
+pub fn landing() {
+    eprintln!(
+        "fix: a winning lesson could not be written to MEMORY.md or proposed as a pull request: check IMPROVE_REPO, `gh auth status` and the project's memory directory; each reason is a `promote-failed` row in the history table of learn.db"
+    );
+    eprintln!(
+        "retry: safe: judge tries a failed landing again on later runs, then gives up and notifies"
+    );
+}
+
 /// After `sutdol local` found no transcript directory to read.
 pub fn no_transcripts() {
     eprintln!(

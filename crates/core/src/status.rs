@@ -5,6 +5,25 @@ use rusqlite::{Connection, OpenFlags};
 use std::fmt::Write;
 
 /// The text `status` prints, lines joined with newlines (the caller adds the last one).
+/// How many landing attempts have failed so far: the `promote-failed` rows of the history table. 0 when there is no
+/// readable state. judge records a failed landing and still returns Ok, so `run --strict` compares this count before
+/// and after judge to see one. Read only.
+pub fn landing_failures(state_dir: &std::path::Path) -> i64 {
+    let path = state_dir.join("learn.db");
+    if !path.exists() {
+        return 0;
+    }
+    Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .and_then(|con| {
+            con.query_row(
+                "SELECT COUNT(*) FROM history WHERE reason LIKE 'promote-failed%'",
+                [],
+                |r| r.get(0),
+            )
+        })
+        .unwrap_or(0)
+}
+
 pub fn render(cfg: &Config) -> rusqlite::Result<String> {
     let path = cfg.state_dir.join("learn.db");
     if !path.exists() {
