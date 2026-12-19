@@ -146,6 +146,49 @@ fn arm_counts(
     Ok((treat, holdout))
 }
 
+fn evaluate([n_t, k_t, c_t]: Arm, [n_h, k_h, c_h]: Arm) -> Option<(&'static str, f64, f64)> {
+    if n_t.min(n_h) < MIN_ARM {
+        return None;
+    }
+    let p_win = one_sided_p(k_t, n_t, k_h, n_h);
+    let p_loss = one_sided_p(k_h, n_h, k_t, n_t);
+    let mut verdict = if p_win < P_DECIDE {
+        "win"
+    } else if p_loss < P_DECIDE {
+        "loss"
+    } else {
+        "open"
+    };
+    if verdict == "win" && one_sided_p(c_h, n_h, c_t, n_t) < P_DECIDE {
+        verdict = "guard"; // fewer recurrences but more corrections
+    }
+    Some((verdict, p_win, p_loss))
+}
+
+/// Run independent synthetic cases through the judge without reading or writing state.
+pub fn demo() {
+    println!("sutdol demo · synthetic sessions · offline");
+    println!("Lesson: Switch to a feature branch before running gh pr create.");
+    println!();
+    println!("         Repeat mistake    Human correction");
+    println!("Result   Shown   Hidden    Shown   Hidden");
+    for (shown, hidden) in [
+        ([10, 1, 1], [20, 10, 1]),
+        ([20, 9, 1], [20, 10, 1]),
+        ([20, 2, 1], [20, 10, 1]),
+        ([20, 10, 1], [20, 2, 1]),
+        ([20, 2, 9], [20, 10, 1]),
+    ] {
+        let result = evaluate(shown, hidden).map_or("wait", |(v, _, _)| v);
+        let ([n, k, c], [m, l, d]) = (shown, hidden);
+        println!("{result:<8} {k:>2}/{n}   {l:>2}/{m}     {c:>2}/{n}   {d:>2}/{m}");
+    }
+    println!();
+    println!("wait = need {MIN_ARM} sessions per group · open = no clear difference");
+    println!("guard = fewer mistakes, but more human corrections");
+    println!("Promotion or retirement takes two consecutive wins or losses with new data.");
+}
+
 struct Prev {
     verdict: Option<String>,
     counts: [Option<i64>; 4],
@@ -174,21 +217,9 @@ pub fn run(cfg: &Config) -> Result<Option<Vec<String>>, Box<dyn std::error::Erro
     for (id, text, status) in observations {
         let (t, h) = arm_counts(&con, &id, &exposures, &retained)?;
         let ([n_t, k_t, c_t], [n_h, k_h, c_h]) = (t, h);
-        if n_t.min(n_h) < MIN_ARM {
+        let Some((verdict, p_win, p_loss)) = evaluate(t, h) else {
             continue;
-        }
-        let p_win = one_sided_p(k_t, n_t, k_h, n_h);
-        let p_loss = one_sided_p(k_h, n_h, k_t, n_t);
-        let mut verdict = if p_win < P_DECIDE {
-            "win"
-        } else if p_loss < P_DECIDE {
-            "loss"
-        } else {
-            "open"
         };
-        if verdict == "win" && one_sided_p(c_h, n_h, c_t, n_t) < P_DECIDE {
-            verdict = "guard"; // fewer recurrences but more corrections
-        }
         let prev: Option<Prev> = con
             .query_row(
                 "SELECT verdict, n_t, k_t, n_h, k_h FROM verdicts WHERE obs = ? ORDER BY rowid DESC LIMIT 1",

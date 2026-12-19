@@ -1,20 +1,40 @@
-# sutdol (숫돌)
+# sutdol (숫돌) — Claude Code와 Codex CLI를 위한 A/B 테스트 기반 메모리
 
 [English](README.md) · 한국어
 
-코딩 에이전트는 같은 실수를 되풀이한다. sutdol 은 반복되는 실수마다 교훈을 한 줄씩 쓰고 A/B 테스트에서 그 실수가 덜
-나온다고 확인된 교훈만 남긴다.
+**코딩 에이전트에게 같은 실수를 지적했을 때, 다음 세션에서도 효과가 있을까?**
+sutdol은 일부 세션에만 교훈을 보여 주고 두 그룹에서 실수가 반복된 비율과 사람이 교정한 비율을 비교한다.
 
-sutdol 은 AI 코딩 에이전트를 위한 스스로 개선하는 메모리다. 이 머신에 있는 Claude Code·Codex CLI 세션(pi 를 쓴다면 pi 세션도)을 읽어 실패한 도구
-호출과 사람이 친 교정을 모은다. 모델이 되풀이된 실수를 교훈 한 줄로 쓰면, 일부 세션에는 그 교훈을 보여 주고 나머지에는 보여
-주지 않은 채 두 그룹을 비교한다. 이긴 교훈은 `MEMORY.md`·스킬·규칙 파일에 들어가고 진 교훈은 폐기된다. Rust 바이너리 하나에
-상태는 SQLite 에 둔다. 머신 밖으로 나가는 것은 이미 쓰는 모델 명령에 보내는, 비밀을 가린 프롬프트뿐이다.
+Claude Code와 Codex CLI 세션에서 실패한 도구 호출과 사용자 교정을 모은다. pi 세션도 있으면 읽는다.
+설정한 모델이 반복된 실수를 한 줄 교훈으로 압축한다. 효과가 확인된 교훈은 `MEMORY.md`·스킬·규칙에 반영할 수 있고,
+역효과가 확인된 교훈은 폐기한다. Rust 바이너리 하나로 실행하며 상태는 로컬 SQLite에 저장한다.
 
 이름은 칼을 가는 숫돌에서 따왔다.
 
 [![ci](https://github.com/tak-bro/sutdol/actions/workflows/ci.yml/badge.svg)](https://github.com/tak-bro/sutdol/actions/workflows/ci.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![MSRV 1.89](https://img.shields.io/badge/rust-1.89%2B-orange.svg)](Cargo.toml)
+
+## API 키나 세션 기록 없이 써 볼 수 있나?
+
+설치했다면 `sutdol demo`를 실행한다. Rust가 있으면 저장소를 복제한 뒤 아래 명령으로도 실행할 수 있다.
+
+```sh
+cargo run --locked -- demo
+```
+
+데모는 **합성 데이터**로 실제 A/B 판정 코드를 실행한다. 세션을 읽거나 모델을 호출하거나 상태를 저장하지 않는다.
+
+| 판정 | 실수 재발 (교훈 표시 vs 숨김) | 사용자 교정 (교훈 표시 vs 숨김) |
+|---|---|---|
+| `win` | 2/20 vs 10/20 | 1/20 vs 1/20 |
+| `guard` | 2/20 vs 10/20 | 9/20 vs 1/20 |
+
+두 예시 모두 실수가 줄었다. 두 번째는 사람이 더 자주 개입해야 해서 승격을 보류한다.
+한 그룹이라도 15세션 미만이면 `wait`, 차이가 불분명하면 `open`, 재발률이 유의하게 높아지면 `loss`다.
+같은 집계와 판정으로 다시 실행해도 승수가 늘지 않는다. [실제 세션 설정](#사용법)
+
+실제 학습에서는 설정한 모델 명령에 민감 정보를 가린 프롬프트를 보낸다. 설정에 따라 GitHub·이슈·알림 명령도 데이터를 외부로 보낼 수 있다.
 
 ![교훈이 자리를 얻는 과정: 에이전트가 같은 실수를 반복하면 일부 세션에만 교훈을 보여 주고, 그쪽에서 실수가 덜 나올 때만 남긴다](docs/assets/how-it-works.png)
 
@@ -75,6 +95,7 @@ sutdol status                    # 지금 상태 (읽기 전용)
 | 명령 | 하는 일 |
 |---|---|
 | `sutdol run [--today D] [--days N]` | 세 단계를 순서대로. 한 단계가 실패해도 stderr 에 보고하고 다음 단계로 간다(종료 코드 0) |
+| `sutdol demo` | 합성 데이터로 다섯 가지 판정 예시 확인 |
 | `sutdol retain [--today D] [--days N] [--rebuild]` | 트랜스크립트 → 이벤트(실패한 도구 호출·사람이 친 교정)·사실. `--days` 기본 3. `--rebuild` 는 이미 끝난 날도 다시 읽고 새 이벤트가 있으면 그날 남은 사실 추출 한도(하루 80건) 안에서 추출을 이어 간다 |
 | `sutdol consolidate` | 사실을 관찰(교훈)로 묶고 `recall.json` 을 쓴다 |
 | `sutdol judge` | holdout A/B 판정 → 이긴 교훈 착지 · 버그·설정 관찰과 새 스킬 후보는 이슈로 · `proposed` PR 상태 정리 |
