@@ -28,12 +28,13 @@ fn trial(failing_arm: &str, expected: &str) {
         )
         .unwrap();
     };
+    let now = std::cell::Cell::new("2024-11-09T00:00:00Z");
     let cli = |args: &[&str], input: &str| {
         let mut child = Command::new(env!("CARGO_BIN_EXE_sutdol"))
             .env_clear()
             .current_dir(&root)
             .env("HOME", &root)
-            .env("IMPROVE_NOW", "2024-11-09T00:00:00Z")
+            .env("IMPROVE_NOW", now.get())
             .env("LEARN_STATE_DIR", root.join("state"))
             .env("LEARN_HOLDOUT_PCT", "0")
             .env("IMPROVE_REPO", &root)
@@ -97,9 +98,15 @@ fn trial(failing_arm: &str, expected: &str) {
         .nth(1)
         .unwrap();
     // The first sample also has expired exposures. They must disappear before scoring.
-    cli(&["--today", "2024-10-02", "--days", "1"], "");
+    cli(&["--today", "2024-10-11", "--days", "11"], "");
+    let clean = if failing_arm == "treat" {
+        "holdout"
+    } else {
+        "treat"
+    };
     let mut rows = format!(
-        r#"{{"ts":"2024-10-01T10:00:00Z","session":"expired","obs":"{obs}","arm":"holdout"}}
+        r#"{{"ts":"2024-10-10T10:00:00Z","session":"expires-tomorrow","obs":"{obs}","arm":"{clean}"}}
+{{"ts":"2024-10-01T10:00:00Z","session":"expired","obs":"{obs}","arm":"holdout"}}
 "#
     );
     for (day, today) in [("2024-11-07", "2024-11-08"), ("2024-11-08", "2024-11-09")] {
@@ -122,6 +129,9 @@ fn trial(failing_arm: &str, expected: &str) {
             assert!(before.contains("[active]") && before.contains("15/15 (100%)"));
             run(today);
             assert_eq!(before, cli(&["impact"], ""));
+            now.set("2024-11-10T00:00:00Z");
+            run(today);
+            assert!(cli(&["impact"], "").contains("[active]"));
             assert!(recall().contains("Re-read"));
         }
     }

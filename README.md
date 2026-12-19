@@ -50,7 +50,7 @@ Keep a nonzero `LEARN_HOLDOUT_PCT` for comparisons.
 
 Local state lives under `$LEARN_STATE_DIR/local` (default `~/.claude/state/learn/local`).
 It stores session IDs, timestamps, scope names, pattern IDs and fixed advice. No prompts, error bodies or
-command arguments are saved by this mode. Local runs reject symlinks to shared state and drop expired exposure records before scoring.
+command arguments are saved by this mode. Use a private state directory. Local commands check for existing links to shared state and exclude expired exposures from scoring.
 They skip model calls, project edits, PRs and notifications.
 Injected hints become part of the coding agent's context. Keep custom environment settings consistent across
 your shell, hooks and daily job. Remove the local hooks and schedule to stop.

@@ -105,6 +105,14 @@ fn target(raw: &str) -> Option<String> {
     })
 }
 
+/// Reject existing links into another trial state before accessing the user's private directory.
+pub fn linked_state(cfg: &Config) -> bool {
+    cfg.state_dir.is_symlink()
+        || ["learn.db", "recall.json", "exposures.jsonl", "shown"]
+            .iter()
+            .any(|name| cfg.state_dir.join(name).is_symlink())
+}
+
 /// Store evidence, score it and publish a fresh hook index. Only fixed advice is eligible.
 /// The caller supplies a config rooted in the separate local state directory.
 pub fn run(
@@ -115,6 +123,9 @@ pub fn run(
     let (events, complete) = retain::walk_days(source, &days.iter().cloned().collect())?;
     if !complete {
         return Err("incomplete input, local lessons unchanged".into());
+    }
+    if linked_state(cfg) {
+        return Err("refusing linked local state".into());
     }
     let mut con = connect(&cfg.state_dir)?;
     let tx = con.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -172,9 +183,11 @@ pub fn run(
         [&now],
     )?;
     // Expired exposures must not manufacture another verdict on an unchanged rerun.
-    crate::act::cleanup(cfg, crate::clock::utc_now());
-    let retired = super::score(cfg, &tx)?;
+    let now = crate::clock::utc_now();
+    let cutoff = crate::act::exposure_cutoff(now);
+    let retired = super::score(cfg, &tx, Some(&cutoff))?;
     tx.commit()?;
+    crate::act::cleanup(cfg, now);
     let ready = write_index(&con, cfg, true)?;
     println!(
         "local: {added} new events · {new} new trials · {ready} recall entries · {} retired",

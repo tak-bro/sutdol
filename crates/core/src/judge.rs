@@ -203,7 +203,7 @@ pub fn run(cfg: &Config) -> Result<Option<Vec<String>>, Box<dyn std::error::Erro
         return Ok(None);
     }
     let con = connect(&cfg.state_dir)?;
-    let mut decided = score(cfg, &con)?;
+    let mut decided = score(cfg, &con, None)?;
     // a PR merged since the last run is settled before act_all looks at winners
     decided.extend(follow_proposed(cfg, &con));
     decided.extend(act_all(cfg, &con)?);
@@ -236,9 +236,16 @@ fn retained_days(con: &Connection) -> rusqlite::Result<HashSet<String>> {
 }
 
 // Only statistical decisions. Local trials stop here, before any external actions.
-fn score(cfg: &Config, con: &Connection) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+fn score(
+    cfg: &Config,
+    con: &Connection,
+    local_cutoff: Option<&str>,
+) -> Result<Vec<String>, Box<dyn std::error::Error>> {
     let exposures = read_exposures(cfg)?;
-    let retained = retained_days(con)?;
+    let mut retained = retained_days(con)?;
+    if let Some(cutoff) = local_cutoff {
+        retained.retain(|day| day.as_str() >= cutoff);
+    }
     let observations: Vec<(String, Option<String>, Option<String>)> = con
         .prepare(
             "SELECT id, text, status FROM observations WHERE status IN ('active', 'winner') \
@@ -266,8 +273,11 @@ fn score(cfg: &Config, con: &Connection) -> Result<Vec<String>, Box<dyn std::err
             )
             .optional()?;
         if prev.as_ref().is_some_and(|p| {
-            p.verdict.as_deref() == Some(verdict)
-                && p.counts == [Some(n_t), Some(k_t), Some(n_h), Some(k_h)]
+            let counts = [Some(n_t), Some(k_t), Some(n_h), Some(k_h)];
+            // Losing old sessions alone cannot confirm a local win or loss.
+            let only_shrank =
+                local_cutoff.is_some() && counts.iter().zip(&p.counts).all(|(new, old)| new <= old);
+            p.verdict.as_deref() == Some(verdict) && (p.counts == counts || only_shrank)
         }) {
             continue; // no new data since the last test
         }
