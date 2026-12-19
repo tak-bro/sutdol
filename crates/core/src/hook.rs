@@ -72,6 +72,8 @@ pub fn scopes_of(payload: &Map<String, Value>) -> Vec<String> {
     if event == Some("UserPromptSubmit") {
         let prompt = str_or_empty(payload.get("prompt"));
         out.push(slash_command(&prompt).and_then(|m| scope("skill", Some(m))));
+        let cwd = str_or_empty(payload.get("cwd"));
+        out.push(scope("project", Some(&crate::source::project_of(&cwd))));
     } else if event == Some("PreToolUse") {
         let tool = payload.get("tool_name");
         let empty = Map::new();
@@ -88,10 +90,6 @@ pub fn scopes_of(payload: &Map<String, Value>) -> Vec<String> {
             out.push(scope("bash", Some(&program)));
         }
         out.push(scope("tool", Some(&str_or_empty(tool))));
-    }
-    if event == Some("UserPromptSubmit") {
-        let cwd = str_or_empty(payload.get("cwd"));
-        out.push(scope("project", Some(&crate::source::project_of(&cwd))));
     }
     out.into_iter().flatten().collect()
 }
@@ -250,7 +248,9 @@ fn n_chars(s: &str, n: usize) -> bool {
 /// `rollout-*-<sid>.jsonl`.
 fn rollout_name(name: &str, sid: &str) -> bool {
     name.strip_prefix("rollout-")
-        .and_then(|r| r.strip_suffix(&format!("-{sid}.jsonl")))
+        .and_then(|r| r.strip_suffix(".jsonl"))
+        .and_then(|r| r.strip_suffix(sid))
+        .and_then(|r| r.strip_suffix('-'))
         .is_some()
 }
 
@@ -279,11 +279,6 @@ pub fn codex_session(payload: &Map<String, Value>, codex_root: &Path) -> Result<
         Some(Value::String(s)) => PathBuf::from(s),
         Some(v) if truthy(v) => return Err(Silent), // Python's Path() raises on a number, list or object
         _ => PathBuf::new(),
-    };
-    let given = if given.as_os_str().is_empty() {
-        PathBuf::from(".")
-    } else {
-        given
     };
     let path = if rollout_parts(&given, sid).is_some_and(|r| r == root) && given.is_file() {
         given

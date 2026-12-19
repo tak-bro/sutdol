@@ -163,14 +163,13 @@ pub fn doctor(cfg: &Config, home: &Path, path: &str) -> Vec<Check> {
         ),
     };
     out.push(model);
-    let dir = |p: &Path| p.is_dir();
     let mut sources = Vec::new();
     for (name, root) in [
         ("claude", &cfg.projects_dir),
         ("codex", &cfg.codex_dir),
         ("pi", &cfg.pi_dir),
     ] {
-        if cfg.sources.iter().any(|s| s == name) && dir(root) {
+        if cfg.sources.iter().any(|s| s == name) && root.is_dir() {
             sources.push(name);
         }
     }
