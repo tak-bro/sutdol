@@ -1124,10 +1124,14 @@ fn a_failed_landing_is_counted_for_strict_runs() {
     use sutdol_core::status::landing_failures;
     let fx = Fx::new();
     fx.pdir("-Users-x-workspace-beta"); // no directory for project:alpha, so the landing is refused
-    assert_eq!(landing_failures(&fx.state), 0);
+    assert_eq!(landing_failures(&fx.state).unwrap(), 0);
     fx.run("1");
     assert_eq!(fx.failed(ID).len(), 1);
-    assert_eq!(landing_failures(&fx.state), 1);
+    assert_eq!(landing_failures(&fx.state).unwrap(), 1);
     // a state directory with no database is not a failure
-    assert_eq!(landing_failures(&fx.t.dir("empty")), 0);
+    assert_eq!(landing_failures(&fx.t.dir("empty")).unwrap(), 0);
+    // a database that cannot be read is an error, not a count of 0
+    let broken = fx.t.dir("broken");
+    fs::write(broken.join("learn.db"), "garbage").unwrap();
+    assert!(landing_failures(&broken).is_err());
 }

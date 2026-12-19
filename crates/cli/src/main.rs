@@ -114,6 +114,8 @@ enum Stage {
     Unread(usize, usize),
     /// judge finished, but this many winning lessons could not be written or proposed in this run.
     Landing(usize),
+    /// judge finished, but the history of failed landings could not be read, so a failed landing cannot be ruled out.
+    Unchecked,
 }
 
 /// What `run --strict` says about the three stages.
@@ -136,6 +138,7 @@ fn strict_summary(results: &[(&str, Result<Stage, String>)]) -> Summary {
             Ok(Stage::Degraded(n)) => format!("{name} degraded (model errors {n})"),
             Ok(Stage::Unread(n, 0)) => format!("{name} incomplete (days unread {n})"),
             Ok(Stage::Landing(n)) => format!("{name} incomplete (landings failed {n})"),
+            Ok(Stage::Unchecked) => format!("{name} unchecked (landing history unreadable)"),
             Ok(Stage::Unread(n, m)) => {
                 format!("{name} incomplete (days unread {n}, model errors {m})")
             }
@@ -212,10 +215,14 @@ fn judge_step() -> Result<Stage, String> {
     let failures = || sutdol_core::status::landing_failures(&cfg.state_dir);
     let before = failures();
     sutdol_core::judge::run(&cfg)
-        .map(|r| match (r, failures() - before) {
-            (None, _) => Stage::Skipped,
-            (Some(_), n) if n > 0 => Stage::Landing(usize::try_from(n).unwrap_or(usize::MAX)),
-            (Some(_), _) => Stage::Done,
+        .map(|r| match (r, before, failures()) {
+            (None, ..) => Stage::Skipped,
+            (Some(_), Ok(before), Ok(after)) if after > before => {
+                Stage::Landing(usize::try_from(after - before).unwrap_or(usize::MAX))
+            }
+            (Some(_), Ok(_), Ok(_)) => Stage::Done,
+            // the count could not be read: never report that as "nothing failed"
+            (Some(_), ..) => Stage::Unchecked,
         })
         .map_err(|e| e.to_string())
 }
@@ -261,6 +268,7 @@ fn run(flags: &Flags, strict: bool) -> ExitCode {
     if !summary.bad {
         return ExitCode::SUCCESS;
     }
+    let state_dir = sutdol_core::config::Config::from_env().state_dir;
     // one fix: and retry: pair per kind of trouble, so a second cause is never hidden behind the first
     let any = |want: fn(&Stage) -> bool| steps.iter().any(|(_, r)| r.as_ref().is_ok_and(want));
     if any(|s| matches!(s, Stage::Unread(..))) {
@@ -272,8 +280,11 @@ fn run(flags: &Flags, strict: bool) -> ExitCode {
     if any(|s| matches!(s, Stage::Landing(_))) {
         hint::landing();
     }
+    if any(|s| matches!(s, Stage::Unchecked)) {
+        hint::failure("landing history unreadable", &state_dir);
+    }
     if let Some(e) = steps.iter().find_map(|(_, r)| r.as_ref().err()) {
-        hint::failure(e, &sutdol_core::config::Config::from_env().state_dir);
+        hint::failure(e, &state_dir);
     }
     ExitCode::from(1)
 }
@@ -534,6 +545,15 @@ mod tests {
                 bad: true,
                 complete: false,
             }
+        );
+        let unchecked = strict_summary(&[("judge", Ok(Stage::Unchecked))]);
+        assert_eq!(
+            unchecked.line,
+            "partial: judge unchecked (landing history unreadable)"
+        );
+        assert!(
+            unchecked.bad,
+            "an unreadable history is never \"nothing failed\""
         );
         // both at once: neither number hides the other
         assert_eq!(

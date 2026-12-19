@@ -90,6 +90,13 @@ fn advice(err: &str, state_dir: &Path) -> (String, &'static str) {
             format!("make {dir} a directory this user can write (LEARN_STATE_DIR sets it)"),
             UNTIL_FIXED,
         )
+    } else if err == "landing history unreadable" {
+        (
+            format!(
+                "{dir}/learn.db could not be read after judge: run `sutdol status` to see the error"
+            ),
+            "safe: judge tries a failed landing again on later runs",
+        )
     } else if err.contains("refusing linked local state") {
         (
             format!("{dir} or a state file in it is a symlink: replace it with a real directory"),

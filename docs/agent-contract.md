@@ -69,7 +69,9 @@ retry: same error until the fix, then safe to run again
   - finished with model calls that gave no answer (`retain degraded (model errors 1)`), or
   - could not read every transcript of the window (`retain incomplete (days unread 3)`, with `, model errors 1`
     added when a model call failed in the same run), or
-  - could not land a winning lesson in `MEMORY.md` or as a pull request (`judge incomplete (landings failed 1)`).
+  - could not land a winning lesson in `MEMORY.md` or as a pull request (`judge incomplete (landings failed 1)`). The count is the failed landings recorded in
+    the state while judge ran. If it cannot be read, the line says `judge unchecked (landing history unreadable)`
+    and the run still exits 1.
 
   A full line reads `partial: retain ok, consolidate degraded (model errors 2), judge failed`. Each kind of trouble gets its
   own `fix:` and `retry:` pair (unread transcripts, model calls, landings, the first failed stage), so stderr can end with more
