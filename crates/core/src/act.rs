@@ -760,10 +760,14 @@ fn exposure_fresh(line: &str, cutoff: &str) -> bool {
     }
 }
 
+pub(crate) fn exposure_cutoff(now: i64) -> String {
+    stamp(now - EXPOSURE_DAYS * 86400)[..10].to_string()
+}
+
 /// learn.py `cleanup`: exposures older than EXPOSURE_DAYS (by `now`) dropped under the flock the hook appends under;
 /// shown/ files untouched for SHOWN_DAYS (by the file clock) removed.
 pub fn cleanup(cfg: &Config, now: i64) {
-    let cutoff = stamp(now - EXPOSURE_DAYS * 86400)[..10].to_string();
+    let cutoff = exposure_cutoff(now);
     let path = cfg.state_dir.join("exposures.jsonl");
     let _ = (|| -> std::io::Result<()> {
         let mut f = std::fs::OpenOptions::new()

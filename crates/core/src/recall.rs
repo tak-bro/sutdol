@@ -60,6 +60,11 @@ fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
 
 /// Writes recall.json; returns the entry count `cmd_consolidate` prints.
 pub fn write_recall(con: &Connection, cfg: &Config) -> rusqlite::Result<usize> {
+    write_index(con, cfg, false)
+}
+
+/// Local trials share the same quotas but rotate eligible lessons at hook time.
+pub(crate) fn write_index(con: &Connection, cfg: &Config, rotate: bool) -> rusqlite::Result<usize> {
     let mut scopes: BTreeMap<String, Vec<Value>> = BTreeMap::new();
     let mut st = con.prepare(
         "SELECT o.id, o.scope, o.text, COUNT(DISTINCT f.session) AS sessions, COUNT(*) AS proof \
@@ -73,14 +78,17 @@ pub fn write_recall(con: &Connection, cfg: &Config) -> rusqlite::Result<usize> {
     for (id, scope, text) in rows {
         for sc in recall_scopes(con, &id, &scope)? {
             let lst = scopes.entry(sc).or_default();
-            if lst.len() < RECALL_PER_SCOPE {
+            if rotate || lst.len() < RECALL_PER_SCOPE {
                 lst.push(json!({"id": id, "text": text}));
             }
         }
     }
     let count = scopes.values().map(Vec::len).sum();
-    let doc =
+    let mut doc =
         json!({"version": 1, "at": utc_stamp(), "holdout_pct": cfg.holdout_pct, "scopes": scopes});
+    if rotate {
+        doc["rotate"] = Value::Bool(true);
+    }
     let body = dumps(&doc, Style::UTF8_SORTED) + "\n";
     write_atomic(&cfg.state_dir.join("recall.json"), &body).map_err(io_err)?;
     Ok(count)

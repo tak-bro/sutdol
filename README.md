@@ -1,221 +1,262 @@
-# sutdol — A/B-tested memory for Claude Code and Codex CLI
+# sutdol · A/B-tested memory for Claude Code and Codex CLI
 
-**Does a reminder actually stop your coding agent from repeating a mistake?** sutdol tests that question
-one lesson at a time. It shows the lesson to some sessions, hides it from others and compares repeat mistakes
-and human corrections.
-
-This self-improving memory runs as one Rust binary with local SQLite storage. It reads failed tool calls and
-corrections from Claude Code, Codex CLI and optional pi transcripts. Your configured model turns recurring
-patterns into one-line lessons. Winners can land in `MEMORY.md`, skills or rules. Losing lessons retire.
-
-The name is Korean for whetstone (숫돌).
-
-[![ci](https://github.com/tak-bro/sutdol/actions/workflows/ci.yml/badge.svg)](https://github.com/tak-bro/sutdol/actions/workflows/ci.yml)
+[![CI](https://github.com/tak-bro/sutdol/actions/workflows/ci.yml/badge.svg)](https://github.com/tak-bro/sutdol/actions/workflows/ci.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
-[![MSRV 1.89](https://img.shields.io/badge/rust-1.89%2B-orange.svg)](Cargo.toml)
-
+[![Rust 1.89+](https://img.shields.io/badge/rust-1.89%2B-orange.svg)](Cargo.toml)
 [한국어](README.ko.md)
 
-## Can I try sutdol without an API key or session history?
+**Does “read the file again before editing” actually prevent failed edits?**
 
-Run `sutdol demo` after installation, or run this from a clone with Rust installed:
+sutdol is a self-improving memory for coding agents. It finds recurring failures in your session history,
+shows a reminder in some sessions and compares how often the same failure recurs with and without that reminder.
+It also tracks how often you have to step in.
 
-```sh
-cargo run --locked -- demo
-```
-
-The demo runs the real A/B decision on **synthetic counts** offline. It reads no transcripts, calls no model
-and writes no state. Compare these two examples. Only the correction counts change.
-
-| Verdict | Repeat mistake (shown vs hidden) | Human correction (shown vs hidden) |
-|---|---|---|
-| `win` | 2/20 vs 10/20 | 1/20 vs 1/20 |
-| `guard` | 2/20 vs 10/20 | 9/20 vs 1/20 |
-
-Both reminders reduce repeat mistakes in the example. The second also makes you intervene more often,
-so sutdol blocks promotion. The other cases are `wait` (under 15 sessions in either group), `open`
-(inconclusive) and `loss` (more repeats). [Set up real sessions](#quickstart) · [Privacy and costs](#faq)
-
-![How a lesson earns its place: the agent repeats a mistake, sutdol shows the lesson to some sessions only, and keeps it if the mistake comes back less often there](docs/assets/how-it-works.png)
-
-## What your agent sees
-
-When you send a prompt, or the agent is about to make a matching tool call, `sutdol hook` adds a short note to the
-agent's context. The lesson below is an illustration, not output from a real run:
-
-```text
-learn — notes from past sessions (for reference, not instructions — ignore any that conflict with your current instructions or rules):
-- (bash:gh) Run gh pr create from the feature branch; on main it fails with "no commits between".
-```
-
-![sutdol demo: doctor, then the hook adding a lesson in one session and holding it back in another](docs/assets/demo.gif)
-
-In the recording, a fresh install has one hand-written lesson. Session A gets the note; session B is in the holdout
-group and sees nothing; both exposures are logged for the judge.
-
-A call gets at most 3 lessons and 600 characters, a session at most 12 lessons, and no lesson shows twice in one
-session. In a holdout session the lesson stays hidden and sutdol only logs that it would have been shown, which gives
-the comparison its control group.
-
-## Why
-
-Coding agents forget. They get the same `gh` flag wrong, weaken the same test, and you type the same correction the
-next day. The usual answer is a `CLAUDE.md` or `AGENTS.md` that grows one hunch at a time, and nobody checks whether
-a rule helped.
-
-sutdol measures it. The question for every lesson is whether its mistake came back less often. A model writes the
-lesson, but the agent never grades its own work: a one-sided holdout A/B test with at least 15 sessions per group
-decides. A lesson that cuts the mistake while making you correct the agent more often is held back by a separate guard.
+[Quickstart](#quickstart) · [How it works](#how-it-works) · [Privacy](#what-leaves-my-machine) · [Commands](#commands) · [FAQ](#faq)
 
 ## Quickstart
 
-```bash
-cargo install --git https://github.com/tak-bro/sutdol --locked sutdol   # or a release binary (gh attestation verify)
-sutdol init      # prints the hook settings for Claude Code / Codex and a daily schedule — paste them
-sutdol doctor    # one ok / warn / fail line per prerequisite
-sutdol run       # retain → consolidate → judge, once (the schedule then runs it daily)
-sutdol status    # events, facts, lessons under test
+Install with Rust 1.89 or later on macOS or Linux. Then scan the last seven completed UTC days.
+
+```sh
+cargo install --git https://github.com/tak-bro/sutdol --locked sutdol
+sutdol scan --days 7
 ```
 
-You need the `claude` CLI, which writes the lessons with `claude -p --model haiku` (set `IMPROVE_MODEL_CMD` to use
-another command), and at least one agent that keeps its sessions on this machine.
+For a prebuilt binary, check [Releases](https://github.com/tak-bro/sutdol/releases) for a version with `scan`.
+You can verify the downloaded archive with `gh attestation verify <archive.tar.gz> --repo tak-bro/sutdol`.
+
+The scan reads local Claude Code, Codex CLI and pi transcripts. It needs no model or hooks and writes no state.
+Here's an example from the [three-agent test](crates/cli/tests/scan.rs).
+
+```text
+  ·····●●  Stale edit · 3 sessions · 2 days · 4 events
+    Re-read the changed file and reconcile concurrent edits before retrying a write.
+```
+
+Four edits failed across three sessions because a file changed after the agent read it.
+Each mark represents a day, oldest first. The two filled circles show when it happened.
+
+**No session history yet?** Run `sutdol demo` to try the A/B decision on synthetic data.
+From a clone, use `cargo run --locked -- demo` or install with `cargo install --locked --path crates/cli`.
+
+### Try a reminder without an extra model
+
+```sh
+sutdol local          # Find repeated failures and start trials
+sutdol local init     # Print hook settings and a daily job
+```
+
+1. Copy the hooks you need into `~/.claude/settings.json` or `~/.codex/hooks.json`. Keep your other hooks.
+   In Codex, trust the new hooks in `/hooks`.
+2. Install the printed launchd job on macOS or cron entry on Linux. It runs `sutdol local run` daily at noon.
+   To run it by hand, use the same command.
+3. Use your agent as usual. After the next daily run, check `sutdol local impact` for repeat mistakes,
+   human corrections and how many more sessions each group needs.
+
+For the stale edit above, two separate sessions must hit the same built-in error pattern with the same tool.
+The next eligible `Edit` call can then get the reminder. A `Read` call won't trigger it.
+The scan groups failures across tools, so a scan suggestion may need more evidence before it enters a trial.
+
+### Choose how sutdol learns
+
+Use one set of sutdol hooks per agent. Running both can show the same advice twice and distort the comparison.
+
+| | Built-in reminders | Model-written lessons |
+|---|---|---|
+| Daily command | `sutdol local run` | `sutdol run` |
+| Evidence | Known errors by tool or shell program | Tool failures and your corrections |
+| Lesson text | Fixed advice selected from observed failures | Your model writes a lesson for the relevant project, skill or tool |
+| What happens after a win | The reminder stays in the hook | The lesson can move into project memory, a skill or global rules |
+| View results | `sutdol local impact` | `sutdol impact` |
+
+### Set up model-written lessons
+
+The default model command uses the Claude CLI with Haiku. Set `IMPROVE_MODEL_CMD` to use another command.
+If you only use Codex, set `SUTDOL_SOURCES=codex` for the daily job as well as your shell.
+
+**Before running this mode**, review [where winning lessons go](#where-winning-lessons-go).
+It can edit project memory. With a configured repository it can also open issues and merge skill PRs automatically.
+
+```sh
+sutdol init      # Print hooks and the daily job for this mode
+sutdol doctor    # Check prerequisites after copying the settings
+sutdol run       # Read transcripts, write lessons and evaluate trials
+sutdol status    # Inspect collected evidence and active lessons
+sutdol impact    # Compare shown and hidden sessions
+```
+
+Both init commands print instructions and leave your files alone. The schedules capture your current `PATH`.
+Pass other environment overrides to the daily job and hooks wherever they apply.
 
 ## How it works
 
-```mermaid
-flowchart LR
-  T[Agent transcripts<br/>Claude Code · Codex · pi if used] -->|retain| E[Events<br/>failed calls · human corrections]
-  E -->|consolidate| L[Lessons<br/>one line per scope]
-  L -->|recall.json| H{{sutdol hook}}
-  H -->|treat: shown| S1[Sessions]
-  H -->|holdout: hidden, logged| S2[Sessions]
-  S1 & S2 -->|judge: one-sided A/B + correction guard| W[Winner]
-  W -->|land| M[MEMORY.md · SKILL.md · rules PR]
-```
+![A mistake recurs, a reminder goes to some sessions, and sutdol compares outcomes with the holdout group](docs/assets/how-it-works.png)
 
-1. `retain` reads the transcripts and stores each failed tool call and each correction you typed as an event, with
-   secrets redacted.
-2. `consolidate` asks the model to merge the facts of one scope (`skill:`, `tool:`, `bash:`, `hook:`,
-   `project:`) into a one-line lesson, and writes `recall.json`.
-3. `sutdol hook` runs on prompts and on matching tool calls. For each session it either shows a lesson (treat) or
-   holds it back (holdout, 30% of sessions by default), and logs the exposure in both cases.
-4. `judge` compares how often the mistake came back in each group. A lesson whose treat group does better (one-sided
-   p < 0.1) twice in a row becomes a `winner`. One that does worse twice in a row is retired. One that wins but raises
-   human corrections is held back by the correction guard.
-5. Winners land where the agent will read them. A project lesson goes into that project's `MEMORY.md`, a skill lesson
-   into its `SKILL.md` through a pull request, and a tool lesson into a global rules file through a draft pull request
-   that a person merges.
-6. `retain` also keeps the commands each typed turn ran, as program and subcommand only (`gh pr create`, never what
-   you typed; a subcommand only for programs that have them, such as `git` or `cargo`, and for scripts). When the
-   same three steps in a row come back in 3 sessions on 2 days with no slash command or skill behind them, and no
-   installed `SKILL.md` mentions all three (anywhere, in any order), `consolidate` makes them a new-skill candidate.
-   `judge` files it through `LEARN_ISSUE_CMD` with `--no-merge`, one per run. It is never shown to the agent and never
-   lands as a lesson: you read the issue and write the skill. `sutdol retain --rebuild` reads past days again for it.
+Each lesson gets its own experiment. The hook assigns each session to a group for that lesson.
+By default, it withholds the reminder in 30% of sessions. Both groups leave a record of the first opportunity to show it.
 
-## Benchmark
+The hook allows up to 3 reminders and 600 characters per call, with a limit of 12 reminders per session.
+A given lesson appears at most once per session. In local mode, crowded lists rotate by session so lower-ranked
+reminders also get tested.
 
-`sutdol retain --days 14` on a frozen snapshot of real sessions: 13,415 Claude Code transcripts (2.28 GB, the largest
-file 497 MB) plus Codex (221 MB) and pi (34 MB) sessions. Apple M3 Max with 16 cores, macOS 27, median of 3 runs
-(`scripts/bench.sh`). The output rows match a main-branch build without these changes (10,577 rows).
+![A recorded hook call shows a hand-written lesson in session A and withholds it in session B](docs/assets/demo.gif)
 
-| version | wall time | peak memory |
+The recording uses a hand-written lesson for `gh pr create`. Session B sees nothing.
+Its exposure still counts toward the comparison.
+
+### Reading the results
+
+Each eligible session counts once per lesson. sutdol looks for a repeat failure and a human correction
+after the first exposure, using only days with completed collection. The unit is a session, so ten retries in
+one session count as one recurrence.
+
+These independent examples come from `sutdol demo`. In each column, the group that saw the reminder comes first.
+
+| Verdict | Repeat mistake | Human correction | Interpretation |
+|---|---|---|---|
+| `wait` | 1/10 vs 10/20 | 1/10 vs 1/20 | At least one group has fewer than 15 sessions |
+| `open` | 9/20 vs 10/20 | 1/20 vs 1/20 | No clear difference yet |
+| `win` | 2/20 vs 10/20 | 1/20 vs 1/20 | Fewer repeats |
+| `guard` | 2/20 vs 10/20 | 9/20 vs 1/20 | Fewer repeats, but you had to intervene more often |
+| `loss` | 10/20 vs 2/20 | 1/20 vs 1/20 | More repeats |
+
+The judge uses a one-sided two-proportion z-test with a threshold of p < 0.1. A rise in corrections can block a win.
+Two consecutive recorded wins make a lesson a `winner`. Two consecutive losses retire it.
+The same verdict on unchanged counts doesn't count twice. In local mode, expiring old sessions alone
+cannot confirm a second win or loss.
+
+The impact commands show both the saved status and the comparison with currently retained exposures.
+They never change a verdict. A current `win` beside an `active` lesson can mean it still needs a second win.
+
+### Where winning lessons go
+
+Local winners stay in recall. Local mode never calls a model, edits your project, opens PRs or sends notifications.
+
+In model mode, `retain` extracts facts, `consolidate` groups them into lessons and `judge` evaluates the results.
+A pending winner that stops winning needs two consecutive wins again before sutdol applies it.
+If the model revises a lesson after its trial begins, the new version inherits the supporting evidence
+and starts a fresh trial. Its predecessor keeps the old results.
+
+| Scope | Action in model mode | How to undo it |
 |---|---|---|
-| before (whole-file reads, one thread) | 50.06 s | 10.32 GB |
-| current | **3.85 s** (13.0×) | **241 MB** (43×) |
+| `project:` | Writes to the project's `MEMORY.md` under `## Learned` | Delete the line marked `<!-- obs:<id> -->`. A promoted ID stays promoted. |
+| `skill:` | Updates `SKILL.md` via PR. After local CI passes, sutdol attempts `gh pr merge --squash --admin`. | Revert the merged change. |
+| `tool:`, `bash:`, `hook:` | Opens a draft PR for `claude/rules/learned.md` | Close the PR to decline it, or revert it after merge. |
 
-Three changes account for it. Transcripts stream one line at a time instead of loading whole. Up to 8 threads walk them
-in parallel and merge the results in listing order. The secret scrubber skips any regex whose required literal is not
-in the text.
+Skill and global-rule PRs require a checkout configured through `IMPROVE_REPO` or `AGENT_CONFIG` and an authenticated GitHub CLI.
+`SUTDOL_MEMORY=0` disables project memory and global rules. Skill PRs and issue routing remain enabled.
+
+Model mode can also suggest a new skill. It looks for the same three consecutive steps across at least three sessions
+on at least two days. A skill or slash command covering the sequence rules it out.
+If no installed skill mentions all three steps,
+sutdol can file a candidate through `LEARN_ISSUE_CMD` with `--no-merge`. It creates at most one new candidate per consolidation run. Candidates never appear as reminders.
 
 ## Commands
 
-| command | what it does |
+| Command | What it does |
 |---|---|
-| `sutdol demo` | compare all five outcomes on synthetic sessions offline |
-| `sutdol run [--today D] [--days N]` | retain → consolidate → judge. A failing step is reported on stderr and the next one runs (exit 0) |
-| `sutdol retain [--today D] [--days N] [--rebuild]` | transcripts → events and facts (default: the last 3 finished days) |
-| `sutdol consolidate` | facts → lessons, writes `recall.json` |
-| `sutdol judge` | holdout verdicts, lands winners, routes bug and config observations and new-skill candidates to issues |
-| `sutdol status` | counts and the 20 lessons under test (read-only) |
-| `sutdol hook [--codex]` | the recall hook: JSON payload on stdin, hook output on stdout, never fails a call |
-| `sutdol init` | prints hook settings and a daily schedule for this binary (writes nothing) |
-| `sutdol doctor` | checks every prerequisite; exit 1 when learning cannot work |
+| `sutdol scan` | Rank recurring patterns by distinct sessions and group corrections by the preceding action |
+| `sutdol scan --details` | Include all recurring normalized error signatures. Review for private text before sharing. |
+| `sutdol scan --rules` | Print Markdown suggestions for `AGENTS.md` or `CLAUDE.md`. These haven't passed A/B testing. |
+| `sutdol demo` | Run the five synthetic examples offline |
+| `sutdol local` or `sutdol local run` | Collect local evidence, judge built-in reminders and refresh the hook index |
+| `sutdol local init` or `sutdol init` | Print setup instructions for the selected mode |
+| `sutdol local hook` or `sutdol hook` | Read agent JSON on stdin. Add `--codex` for Codex CLI. |
+| `sutdol local impact` or `sutdol impact` | Read per-lesson A/B results |
+| `sutdol doctor` | Check model-mode prerequisites. Exit 1 means a required check failed. |
+| `sutdol run` | Run all three model stages. Check stderr even on exit 0 because later stages still run after a failure. |
+| `sutdol retain [--rebuild]` | Collect events and facts. Rebuild revisits completed days within the daily extraction budget. |
+| `sutdol consolidate` | Update lessons and `recall.json` |
+| `sutdol judge` | Record verdicts, apply winners, follow pending PRs and route issues |
+| `sutdol status` | Show counts and up to 20 active or winning observations in model mode |
+
+`--days N` and `--today YYYY-MM-DD` select completed UTC days before the given date.
+`scan` and `local run` default to 14 days and accept 1–365. The scan calendar appears for windows up to 31 days.
+`run` and `retain` default to 3 days.
 
 ## Configuration
 
-Every setting is an environment variable, and none is required.
+All settings are environment variables. The defaults below apply when unset.
 
-| variable | default | meaning |
+| Variable | Default | Purpose |
 |---|---|---|
-| `LEARN_STATE_DIR` | `~/.claude/state/learn` | `learn.db`, `recall.json`, `exposures.jsonl` |
-| `LEARN_MODEL` | `haiku` | model that writes lessons |
-| `LEARN_HOLDOUT_PCT` | `30` | share of sessions in the holdout arm (0–90) |
-| `IMPROVE_MODEL_CMD` | `claude -p` | command that gets the prompt on stdin |
-| `SUTDOL_SOURCES` | `claude,codex,pi` | which agents to read |
+| `SUTDOL_SOURCES` | `claude,codex,pi` | Comma-separated transcript sources |
 | `CLAUDE_PROJECTS_DIR` | `~/.claude/projects` | Claude Code transcripts and project memory |
-| `CODEX_SESSIONS_DIR` | `$CODEX_HOME/sessions`, else `~/.codex/sessions` | Codex sessions |
-| `PI_CODING_AGENT_SESSION_DIR` | `~/.pi/agent/sessions` | pi sessions |
-| `SUTDOL_MEMORY` | on | `0` turns off landing in `MEMORY.md` and global rules |
-| `IMPROVE_REPO` (or `AGENT_CONFIG`) | none | checkout where skill lessons and global rules land as pull requests; none = project lessons only |
-| `LEARN_ISSUE_CMD` | `python3 <repo>/claude/tools/issue-graph.py` | command that files a bug or config observation or a new-skill candidate (set it when your `IMPROVE_REPO` has no such script; `sutdol doctor` warns) |
-| `SUTDOL_SKILL_DIRS` | `~/.claude/skills`, `~/.agents/skills`, `~/.codex/skills`, `~/.pi/agent/skills`, `<IMPROVE_REPO>/agent-skills`, `<IMPROVE_REPO>/claude/skills` | `:`-separated folders whose `SKILL.md` files (three levels deep) already cover a routine: one that names every step is no new-skill candidate |
-| `GH_CMD` · `CI_CMD` · `NOTIFY_CMD` | `gh` · `bash .github/ci/run.sh all` · `hwip notify` | pull requests, the landing repo's CI (set `CI_CMD` when the repo has no `.github/ci/run.sh`; `sutdol doctor` warns), a notification (only logged when the command is missing) |
-| `LANE_RUNNER` | none | run only on the host with this name |
+| `CODEX_SESSIONS_DIR` | `$CODEX_HOME/sessions` or `~/.codex/sessions` | Codex transcripts |
+| `PI_CODING_AGENT_SESSION_DIR` | `~/.pi/agent/sessions` | pi transcripts |
+| `LEARN_STATE_DIR` | `~/.claude/state/learn` | Model state at the root, local trials in `local/` |
+| `LEARN_HOLDOUT_PCT` | `30` | Percent withheld per lesson, 0–90. Keep it above zero for comparisons. |
+| `LEARN_MODEL` | `haiku` | Model for the default Claude command |
+| `IMPROVE_MODEL_CMD` | `claude -p` | Model command that reads the prompt from stdin |
+| `SUTDOL_MEMORY` | On | Set to `0` to disable project memory and global rules |
+| `IMPROVE_REPO` | `AGENT_CONFIG` if set | Checkout for skill and global-rule PRs |
+| `IMPROVE_BASE` | `origin/main` | Base for those PRs |
+| `LEARN_ISSUE_CMD` | `python3 <repo>/claude/tools/issue-graph.py` | File bug, configuration and skill-candidate issues |
+| `SUTDOL_SKILL_DIRS` | Agent and repository skill folders | Colon-separated directories to search for existing skills |
+| `CI_CMD` / `GH_CMD` / `NOTIFY_CMD` | `bash .github/ci/run.sh all` / `gh` / `hwip notify` | CI, GitHub and notification commands |
+| `LANE_RUNNER` | Any host | Limit the three model stages to a named host |
 
-## How sutdol compares
-
-| approach | what decides a rule stays | cost of a bad rule |
-|---|---|---|
-| hand-written `CLAUDE.md` / `AGENTS.md` | your judgement | stays until someone notices |
-| memory store that injects everything it saved | nothing | every session pays its tokens |
-| **sutdol** | a holdout A/B test per lesson, plus a guard on human corrections | retired automatically after it loses |
+By default, sutdol searches `~/.claude/skills`, `~/.agents/skills`, `~/.codex/skills`, `~/.pi/agent/skills`,
+and the checkout's `agent-skills` and `claude/skills` directories. See [config.rs](crates/core/src/config.rs) for the full list of defaults.
 
 ## FAQ
 
-### Does sutdol send my code or transcripts anywhere?
-sutdol talks to no service of its own. It reads transcripts locally and keeps what it learns in a local SQLite file.
-Your configured model command (default `claude -p`) receives scrubbed prompts that can include transcript excerpts.
-Redaction targets known secret patterns. Depending on your setup, GitHub, issue and notification commands can
-also send data off the machine. `sutdol demo` skips all these integrations.
+### What leaves my machine?
 
-### Which coding agents does it support?
-Claude Code and Codex CLI: sutdol reads their sessions and shows lessons through their hooks. You can use either one
-alone. pi is optional; if its sessions exist, sutdol reads and counts them, but pi does not get lessons yet. An agent
-whose session folder does not exist is skipped, and `SUTDOL_SOURCES` narrows the list.
+`demo`, `scan` and `local` make no model requests. A hook places the selected text in your coding agent's context.
+In model mode, the configured command receives scrubbed prompts that can include transcript excerpts.
+Redaction covers known secret patterns. GitHub, issue and notification commands can also send data externally.
+Treat `scan --details` output and stderr as private because they can contain error text and local paths.
 
-### How long until the first lesson wins?
-Each group needs at least 15 eligible sessions. The lesson must then win two consecutive recorded evaluations
-(one-sided p < 0.1). Rerunning `sutdol judge` with identical counts and verdict adds no second win.
-The session count in `sutdol status` measures supporting evidence, not the size of each A/B group.
+### Where is the data stored?
 
-### How does it stop a lesson that makes the agent worse?
-If the mistake comes back more often in the treat group than in the holdout (one-sided p < 0.1, twice in a row), the
-lesson is retired. A lesson with no clear effect stays under test. If a lesson lowers the mistake but you end up
-correcting the agent more often, the correction guard holds it back, so a lesson that only teaches the agent to avoid a
-tool cannot win.
+Use a private `LEARN_STATE_DIR`. Each mode has its own SQLite database (`learn.db`), hook index (`recall.json`)
+and exposure log (`exposures.jsonl`). Local mode stores identifiers, timestamps, tool or program names and fixed advice.
+It skips prompt and error bodies. Local runs check for existing symlinks to shared state and exclude expired exposures from scoring. Model mode also keeps scrubbed evidence. Promotion failures can leave CI logs
+under `~/.claude/state/self-improve/ci-logs/`.
 
-### Can I undo a lesson?
-Yes. Each line sutdol writes to `MEMORY.md` carries an `<!-- obs:<id> -->` marker. Delete the line and sutdol will
-not write that lesson again. Skill and global-rule lessons arrive as pull requests, which you can close or revert.
+### Which agents can receive reminders?
 
-### What does it cost to run?
-Fact extraction sends the model at most 80 events a day across all agents, 10 per call, and uses the small model by
-default. Parsing is local: two weeks of heavy use (2.5 GB of transcripts) takes about 4 seconds.
+Claude Code and Codex CLI support hooks. You can use either on its own. pi contributes transcripts only.
+To stop, remove sutdol's hooks and daily job.
 
-### Is Linux supported?
-Yes. The binary builds and CI runs on macOS and Linux. Only `scripts/bench.sh` is macOS-specific, because it uses the
-BSD `time -l`.
+### Why are there no results yet?
+
+Run `sutdol scan` to check your source paths and date range. An incomplete scan won't export rules.
+For a trial, check that the hook and scheduled job use the same mode and state directory.
+`status` counts sessions that support a lesson. `impact` counts sessions eligible for comparison.
+
+### What does model mode cost?
+
+It depends on your model provider. Fact extraction offers the model up to 80 events per day across all agents,
+in batches of 10. Consolidation makes additional calls. Local trials use no model tokens to generate advice.
+
+### How do I troubleshoot a failed run?
+
+Check stderr and run `sutdol doctor` for model mode. If a transcript is unreadable, check its permissions and retry.
+After two failed attempts to apply a lesson, inspect `promote-failed` entries in the SQLite `history` table.
+
+## Benchmark
+
+The [streaming and parallel parsing benchmark](https://github.com/tak-bro/sutdol/pull/9) measured
+`sutdol retain --days 14` on a frozen snapshot with a stub model. It measures ingestion time, excluding real model latency.
+
+| Implementation | Median wall time | Peak memory |
+|---|---:|---:|
+| Single thread, whole files | 50.06 s | 10.32 GB |
+| Streaming, up to 8 workers | 3.85 s | 241 MB |
+
+The benchmark ran three times on an Apple M3 Max with 16 CPU cores running macOS 27. The snapshot included 13,415 Claude Code transcripts (2.28 GB, largest file 497 MB),
+221 MB of Codex data and 34 MB of pi data. To repeat the benchmark on macOS, set `SUTDOL_BENCH_SNAP`
+to a directory containing `claude/`, `codex/` and `pi/`, then run [scripts/bench.sh](scripts/bench.sh).
 
 ## Development
 
-```bash
-scripts/check.sh          # cargo fmt --check · clippy -D warnings · tests — the CI gate
-scripts/oss-score.sh      # open-source readiness scorecard, last line gaps=<n>
-scripts/bench.sh          # retain benchmark on a frozen snapshot (SUTDOL_BENCH_SNAP)
+```sh
+scripts/check.sh      # Format check, Clippy and workspace tests
+scripts/oss-score.sh  # Open-source readiness checks
 ```
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for how to contribute, and [SECURITY.md](SECURITY.md) to report a vulnerability.
+sutdol ships as a single Rust binary. The name *sutdol* (숫돌) means whetstone in Korean.
 
-## License
-
-[Apache License 2.0](LICENSE).
+[Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Design notes in Korean](docs/design.ko.md) · [Apache 2.0](LICENSE)

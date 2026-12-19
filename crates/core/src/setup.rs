@@ -28,6 +28,26 @@ fn xml_escape(s: &str) -> String {
 /// state in `state_dir`), as text to copy. `path` is the caller's PATH: launchd and cron start with a bare one, where
 /// `claude` and `gh` are usually missing.
 pub fn init_text(bin: &str, state_dir: &Path, path: &str) -> String {
+    render_init(bin, state_dir, path, false)
+}
+
+/// Copyable setup for the local commands. Pass the local state directory.
+pub fn local_init_text(bin: &str, state_dir: &Path, path: &str) -> String {
+    render_init(bin, state_dir, path, true)
+}
+
+fn render_init(bin: &str, state_dir: &Path, path: &str, local: bool) -> String {
+    let (prefix, xml_prefix, label, check_cmd) = if local {
+        (
+            "local ",
+            "<string>local</string>",
+            "dev.sutdol.local",
+            "impact",
+        )
+    } else {
+        ("", "", "dev.sutdol.run", "doctor")
+    };
+    let mkdir = if local { "mkdir -m 700 -p" } else { "mkdir -p" };
     let sh_bin = shell_quote(bin);
     let state = state_dir.to_string_lossy();
     let log = format!("{state}/run.log");
@@ -38,7 +58,7 @@ pub fn init_text(bin: &str, state_dir: &Path, path: &str) -> String {
     };
     // cron reads a bare % as a newline, quoted or not
     let cron = format!(
-        "0 12 * * * mkdir -p {dir} && {env}{sh_bin} run >> {qlog} 2>&1",
+        "0 12 * * * {mkdir} {dir} && {env}{sh_bin} {prefix}run >> {qlog} 2>&1",
         dir = shell_quote(&state),
         qlog = shell_quote(&log)
     )
@@ -54,7 +74,7 @@ pub fn init_text(bin: &str, state_dir: &Path, path: &str) -> String {
         )
     };
     let sh_state = shell_quote(&state);
-    let hook = |args: &str| json!({"type": "command", "command": format!("{sh_bin} hook{args}"), "timeout": 5});
+    let hook = |args: &str| json!({"type": "command", "command": format!("{sh_bin} {prefix}hook{args}"), "timeout": 5});
     let claude = json!({"hooks": {
         "UserPromptSubmit": [{"hooks": [hook("")]}],
         "PreToolUse": [{"matcher": "Bash|Skill|Read|Edit|Write|REPL", "hooks": [hook("")]}],
@@ -65,7 +85,7 @@ pub fn init_text(bin: &str, state_dir: &Path, path: &str) -> String {
     }});
     let pretty = |v: &Value| serde_json::to_string_pretty(v).expect("a json! value serializes");
     format!(
-        "sutdol init — connect sutdol to your coding agents. Nothing is written: copy what you use.
+        "sutdol {prefix}init — connect sutdol to your coding agents. Nothing is written: copy what you use.
 
 ## 1. Claude Code
 
@@ -85,15 +105,15 @@ Merge into ~/.codex/hooks.json, then trust the two hooks in Codex's /hooks:
 
 ## 3. Run it once a day
 
-macOS (launchd): run `mkdir -p {sh_state}` (launchd does not create the log's directory), save this as
-~/Library/LaunchAgents/dev.sutdol.run.plist, then `launchctl load` it:
+macOS (launchd): run `{mkdir} {sh_state}` (launchd does not create the log's directory), save this as
+~/Library/LaunchAgents/{label}.plist, then `launchctl load` it:
 
 ```xml
 <?xml version=\"1.0\" encoding=\"UTF-8\"?>
 <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">
 <plist version=\"1.0\"><dict>
-  <key>Label</key><string>dev.sutdol.run</string>
-  <key>ProgramArguments</key><array><string>{xml_bin}</string><string>run</string></array>{xml_env}
+  <key>Label</key><string>{label}</string>
+  <key>ProgramArguments</key><array><string>{xml_bin}</string>{xml_prefix}<string>run</string></array>{xml_env}
   <key>StandardOutPath</key><string>{xml_log}</string>
   <key>StandardErrorPath</key><string>{xml_log}</string>
   <key>StartCalendarInterval</key><dict><key>Hour</key><integer>12</integer><key>Minute</key><integer>0</integer></dict>
@@ -108,7 +128,7 @@ Linux (cron): `crontab -e` and add
 
 ## 4. Check
 
-`{sh_bin} doctor`
+`{sh_bin} {prefix}{check_cmd}`
 ",
         claude = pretty(&claude),
         codex = pretty(&codex),
@@ -324,6 +344,32 @@ mod tests {
             pct.contains("mkdir -p '/h/50\\%' && /opt/sutdol run >> '/h/50\\%/run.log' 2>&1"),
             "cron % escaped"
         );
+    }
+
+    #[test]
+    fn local_init_quotes_the_binary_and_keeps_schedules_separate() {
+        let text = local_init_text("/opt/A & B/sutdol", Path::new("/state dir/local"), "");
+        assert!(text.starts_with("sutdol local init"));
+        let mut blocks = text.split("```json\n").skip(1);
+        for suffix in ["", " --codex"] {
+            let block = blocks.next().unwrap().split("```").next().unwrap();
+            let v: Value = serde_json::from_str(block).unwrap();
+            for event in ["UserPromptSubmit", "PreToolUse"] {
+                assert_eq!(
+                    v["hooks"][event][0]["hooks"][0]["command"],
+                    format!("'/opt/A & B/sutdol' local hook{suffix}")
+                );
+            }
+        }
+        assert!(text.contains("LaunchAgents/dev.sutdol.local.plist"));
+        assert!(text.contains("<key>Label</key><string>dev.sutdol.local</string>"));
+        assert!(text.contains(
+            "<string>/opt/A &amp; B/sutdol</string><string>local</string><string>run</string>"
+        ));
+        assert!(text.contains(
+            "0 12 * * * mkdir -m 700 -p '/state dir/local' && '/opt/A & B/sutdol' local run >> '/state dir/local/run.log' 2>&1"
+        ));
+        assert!(text.contains("`'/opt/A & B/sutdol' local impact`"));
     }
 
     #[test]

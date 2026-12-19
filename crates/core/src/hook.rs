@@ -121,7 +121,22 @@ pub fn recall(payload: &Map<String, Value>, base: &Path, now: i64) -> Result<Str
     if scopes.is_empty() {
         return Ok(String::new());
     }
-    let index: Value = serde_json::from_slice(&fs::read(base.join("recall.json"))?)?;
+    let mut index: Value = serde_json::from_slice(&fs::read(base.join("recall.json"))?)?;
+    // Pick before assigning treatment. Both groups reserve the same slots and character budget.
+    if index.get("rotate") == Some(&Value::Bool(true))
+        && let Some(table) = index.get_mut("scopes").and_then(Value::as_object_mut)
+    {
+        for sc in &scopes {
+            if let Some(items) = table.get_mut(sc).and_then(Value::as_array_mut)
+                && items.len() > PER_CALL
+            {
+                let digest = Sha1::digest(format!("rotate:{session}:{sc}").as_bytes());
+                let offset = u16::from_be_bytes([digest[0], digest[1]]) as usize % items.len();
+                items.rotate_left(offset);
+                items.truncate(PER_CALL);
+            }
+        }
+    }
     let Some(table) = index.get("scopes").and_then(Value::as_object) else {
         return Ok(String::new());
     };
@@ -376,4 +391,31 @@ pub fn run(stdin: &[u8], codex: bool, state_dir: &Path, codex_root: &Path, now: 
         .ok()
         .and_then(Result::ok)
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod rotation_tests {
+    use super::*;
+
+    #[test]
+    fn rotating_trials_share_the_call_budget_without_starving_lower_ranks() {
+        let root = std::env::temp_dir().join(format!("sutdol-rotate-{}", crate::ids::nonce()));
+        fs::create_dir(&root).unwrap();
+        let entries: Vec<_> = (0..7)
+            .map(|i| json!({"id":i.to_string(),"text":format!("tip{i}")}))
+            .collect();
+        let index = json!({"rotate":true,"holdout_pct":0,"scopes":{"tool:Edit":entries}});
+        fs::write(root.join("recall.json"), index.to_string()).unwrap();
+        let mut seen = HashSet::new();
+        for i in 0..32 {
+            let event = json!({"session_id":format!("s{i}"),"hook_event_name":"PreToolUse","tool_name":"Edit"});
+            let payload = event.as_object().unwrap();
+            let result = recall(payload, &root, 0).unwrap();
+            assert_eq!(result.matches("tip").count(), PER_CALL);
+            assert!(recall(payload, &root, 1).unwrap().is_empty());
+            seen.extend(result.lines().skip(1).map(str::to_owned));
+        }
+        assert_eq!(seen.len(), 7);
+        fs::remove_dir_all(root).unwrap();
+    }
 }
