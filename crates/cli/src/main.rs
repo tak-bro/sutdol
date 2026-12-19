@@ -1,6 +1,6 @@
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: sutdol [--version | --help]\n       sutdol retain [--today YYYY-MM-DD] [--days N] [--rebuild]\n       sutdol consolidate | judge | status\n       sutdol run [--today YYYY-MM-DD] [--days N]\n       sutdol hook [--codex]      (an agent hook: JSON payload on stdin)\n       sutdol init | doctor       (what to paste where; what is missing)";
+const USAGE: &str = "usage: sutdol [--version | --help]\n       sutdol demo               (offline A/B examples)\n       sutdol retain [--today YYYY-MM-DD] [--days N] [--rebuild]\n       sutdol consolidate | judge | status\n       sutdol run [--today YYYY-MM-DD] [--days N]\n       sutdol hook [--codex]      (an agent hook: JSON payload on stdin)\n       sutdol init | doctor       (what to paste where; what is missing)";
 
 /// learn.py's flags (`--today`, `--days`, `--rebuild`), parsed like its argparse.
 #[derive(Debug, Default, Clone, PartialEq)]
@@ -200,6 +200,10 @@ fn doctor() -> ExitCode {
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
+        Some("demo") if args.len() == 1 => {
+            sutdol_core::judge::demo();
+            ExitCode::SUCCESS
+        }
         Some("hook") => hook(&args[1..]),
         Some("init") if args.len() == 1 => init(),
         Some("doctor") if args.len() == 1 => doctor(),

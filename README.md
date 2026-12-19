@@ -1,13 +1,12 @@
-# sutdol
+# sutdol — A/B-tested memory for Claude Code and Codex CLI
 
-Your coding agent keeps making the same mistakes. sutdol writes a one-line lesson for each one and keeps the lesson only
-if an A/B test shows the mistake comes back less often.
+**Does a reminder actually stop your coding agent from repeating a mistake?** sutdol tests that question
+one lesson at a time. It shows the lesson to some sessions, hides it from others and compares repeat mistakes
+and human corrections.
 
-sutdol is a self-improving memory for AI coding agents. It reads the Claude Code and Codex CLI sessions on this machine
-(and pi's, if you use it) and collects the failed tool calls and the corrections you typed. A model turns each repeated mistake into a
-lesson. Some sessions see the lesson and some don't, and sutdol compares the two groups: a lesson that wins lands in
-`MEMORY.md`, a skill or your rules, and a lesson that loses is retired. It is one Rust binary with its state in SQLite.
-The only text that leaves your machine is the redacted prompt sent to the model command you already use.
+This self-improving memory runs as one Rust binary with local SQLite storage. It reads failed tool calls and
+corrections from Claude Code, Codex CLI and optional pi transcripts. Your configured model turns recurring
+patterns into one-line lessons. Winners can land in `MEMORY.md`, skills or rules. Losing lessons retire.
 
 The name is Korean for whetstone (숫돌).
 
@@ -16,6 +15,26 @@ The name is Korean for whetstone (숫돌).
 [![MSRV 1.89](https://img.shields.io/badge/rust-1.89%2B-orange.svg)](Cargo.toml)
 
 [한국어](README.ko.md)
+
+## Can I try sutdol without an API key or session history?
+
+Run `sutdol demo` after installation, or run this from a clone with Rust installed:
+
+```sh
+cargo run --locked -- demo
+```
+
+The demo runs the real A/B decision on **synthetic counts** offline. It reads no transcripts, calls no model
+and writes no state. Compare these two examples. Only the correction counts change.
+
+| Verdict | Repeat mistake (shown vs hidden) | Human correction (shown vs hidden) |
+|---|---|---|
+| `win` | 2/20 vs 10/20 | 1/20 vs 1/20 |
+| `guard` | 2/20 vs 10/20 | 9/20 vs 1/20 |
+
+Both reminders reduce repeat mistakes in the example. The second also makes you intervene more often,
+so sutdol blocks promotion. The other cases are `wait` (under 15 sessions in either group), `open`
+(inconclusive) and `loss` (more repeats). [Set up real sessions](#quickstart) · [Privacy and costs](#faq)
 
 ![How a lesson earns its place: the agent repeats a mistake, sutdol shows the lesson to some sessions only, and keeps it if the mistake comes back less often there](docs/assets/how-it-works.png)
 
@@ -112,6 +131,7 @@ in the text.
 
 | command | what it does |
 |---|---|
+| `sutdol demo` | compare all five outcomes on synthetic sessions offline |
 | `sutdol run [--today D] [--days N]` | retain → consolidate → judge. A failing step is reported on stderr and the next one runs (exit 0) |
 | `sutdol retain [--today D] [--days N] [--rebuild]` | transcripts → events and facts (default: the last 3 finished days) |
 | `sutdol consolidate` | facts → lessons, writes `recall.json` |
@@ -154,9 +174,9 @@ Every setting is an environment variable, and none is required.
 
 ### Does sutdol send my code or transcripts anywhere?
 sutdol talks to no service of its own. It reads transcripts locally and keeps what it learns in a local SQLite file.
-The only text that leaves the machine is the prompt your configured model command receives (by default your own
-`claude` CLI), and every line of it goes through the secret scrubber first. The scrubber replaces API keys, GitHub
-tokens, JWTs, PEM keys, `NAME_KEY=value` pairs, bearer tokens and credentials in URLs.
+Your configured model command (default `claude -p`) receives scrubbed prompts that can include transcript excerpts.
+Redaction targets known secret patterns. Depending on your setup, GitHub, issue and notification commands can
+also send data off the machine. `sutdol demo` skips all these integrations.
 
 ### Which coding agents does it support?
 Claude Code and Codex CLI: sutdol reads their sessions and shows lessons through their hooks. You can use either one
@@ -164,8 +184,9 @@ alone. pi is optional; if its sessions exist, sutdol reads and counts them, but 
 whose session folder does not exist is skipped, and `SUTDOL_SOURCES` narrows the list.
 
 ### How long until the first lesson wins?
-A lesson needs at least 15 sessions in each group that touch its scope, and two winning verdicts in a row. If you use a
-scope every day, that usually takes one to three weeks. `sutdol status` shows how many sessions each lesson has.
+Each group needs at least 15 eligible sessions. The lesson must then win two consecutive recorded evaluations
+(one-sided p < 0.1). Rerunning `sutdol judge` with identical counts and verdict adds no second win.
+The session count in `sutdol status` measures supporting evidence, not the size of each A/B group.
 
 ### How does it stop a lesson that makes the agent worse?
 If the mistake comes back more often in the treat group than in the holdout (one-sided p < 0.1, twice in a row), the
