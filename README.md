@@ -87,10 +87,11 @@ flowchart LR
    into its `SKILL.md` through a pull request, and a tool lesson into a global rules file through a draft pull request
    that a person merges.
 6. `retain` also keeps the commands each typed turn ran, as program and subcommand only (`gh pr create`, never what
-   you typed; a subcommand only for programs that have them, such as `git` or `cargo`, and for scripts). When the same three steps in a row come back in 3 sessions on 2 days with no slash command or skill
-   behind them, and no installed `SKILL.md` mentions all three (anywhere, in any order), `consolidate` makes them a new-skill candidate. `judge`
-   files it through `LEARN_ISSUE_CMD` with `--no-merge`, one per run. It is never shown to the agent and never lands
-   as a lesson: you read the issue and write the skill. `sutdol retain --rebuild` reads past days again for it.
+   you typed; a subcommand only for programs that have them, such as `git` or `cargo`, and for scripts). When the
+   same three steps in a row come back in 3 sessions on 2 days with no slash command or skill behind them, and no
+   installed `SKILL.md` mentions all three (anywhere, in any order), `consolidate` makes them a new-skill candidate.
+   `judge` files it through `LEARN_ISSUE_CMD` with `--no-merge`, one per run. It is never shown to the agent and never
+   lands as a lesson: you read the issue and write the skill. `sutdol retain --rebuild` reads past days again for it.
 
 ## Benchmark
 

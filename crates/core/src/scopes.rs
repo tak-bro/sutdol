@@ -81,8 +81,6 @@ const SUBCOMMANDS: [&str; 30] = [
     "tmux",
     "launchctl",
 ];
-/// Programs whose second word picks the action (`gh pr create`, `npm run build`).
-const TWO_LEVEL: [&str; 6] = ["gh", "npm", "pnpm", "yarn", "bun", "docker"];
 
 /// `scope(kind, name)`: `kind:name` with the name cut to `[A-Za-z0-9_.:-]` and 60 code points; None when it is empty.
 pub fn scope(kind: &str, name: Option<&str>) -> Option<String> {
@@ -217,7 +215,7 @@ fn unquote(cmd: &str) -> String {
     out
 }
 
-/// The steps a Bash command takes, one per segment: the program and its subcommand (two words for `TWO_LEVEL`), with
+/// The steps a Bash command takes, one per segment: the program and its subcommand (two for `gh`, `npm run`, `docker compose`), with
 /// `NOISE` programs, read-only git, shell setup and keywords left out. Quoted text is data, and a heredoc's body too
 /// (the command goes on after its marker line). A subcommand is a bare lowercase word, so a path, flag, quoted message or
 /// `feat/x` branch never becomes a step.
@@ -249,16 +247,19 @@ pub fn bash_steps(cmd: &str) -> Vec<String> {
         while name == "git" && args.len() >= 2 && matches!(args[0], "-C" | "-c") {
             args = &args[2..];
         }
-        let depth = if TWO_LEVEL.contains(&name.as_str()) {
-            2
-        } else {
-            1
-        };
+        // a second word only where it picks the action: `gh pr create`, `npm run build`, `docker compose up` — never
+        // a package or container name (`npm install lodash`, `docker exec box`)
+        let second = matches!(
+            (name.as_str(), args.first().copied()),
+            ("gh", _)
+                | ("npm" | "pnpm" | "yarn" | "bun", Some("run"))
+                | ("docker", Some("compose"))
+        );
         let subs = args
             .iter()
             .copied()
             .take_while(|w| found(&SUB, w))
-            .take(depth);
+            .take(if second { 2 } else { 1 });
         let step: Vec<&str> = std::iter::once(name.as_str()).chain(subs).collect();
         if step.len() > 1 && step[0] == "git" && GIT_READ.contains(&step[1]) {
             continue;
@@ -393,6 +394,14 @@ mod tests {
             ("grep x <<< \"$v\" && gh pr create", vec!["gh pr create"]),
             ("echo $((1<<2)) && cargo build", vec!["cargo build"]),
             ("# don't push yet\ngit push", vec!["git push"]),
+            (
+                "docker exec box ls && docker compose up -d",
+                vec!["docker exec", "docker compose up"],
+            ),
+            (
+                "npm install lodash && pnpm run build",
+                vec!["npm install", "pnpm run build"],
+            ),
             ("", vec![]),
         ] {
             assert_eq!(bash_steps(cmd), want, "{cmd}");
