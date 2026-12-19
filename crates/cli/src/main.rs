@@ -171,7 +171,11 @@ fn init() -> ExitCode {
         |p| p.to_string_lossy().into_owned(),
     );
     let cfg = sutdol_core::config::Config::from_env();
-    print!("{}", sutdol_core::setup::init_text(&bin, &cfg.state_dir));
+    let path = std::env::var("PATH").unwrap_or_default();
+    print!(
+        "{}",
+        sutdol_core::setup::init_text(&bin, &cfg.state_dir, &path)
+    );
     ExitCode::SUCCESS
 }
 

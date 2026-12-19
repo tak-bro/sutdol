@@ -103,8 +103,8 @@ Everything is an environment variable; nothing is required.
 | `PI_CODING_AGENT_SESSION_DIR` | `~/.pi/agent/sessions` | pi sessions |
 | `SUTDOL_MEMORY` | on | `0` turns off landing in `MEMORY.md` and global rules |
 | `IMPROVE_REPO` (or `AGENT_CONFIG`) | none | checkout where skill lessons and global rules land as pull requests; none = project lessons only |
-| `LEARN_ISSUE_CMD` | `python3 <repo>/claude/tools/issue-graph.py` | command that files a bug or config observation |
-| `GH_CMD` · `CI_CMD` · `NOTIFY_CMD` | `gh` · `bash .github/ci/run.sh all` · `hwip notify` | pull requests, the landing repo's CI, a notification |
+| `LEARN_ISSUE_CMD` | `python3 <repo>/claude/tools/issue-graph.py` | command that files a bug or config observation (set it when your `IMPROVE_REPO` has no such script; `sutdol doctor` warns) |
+| `GH_CMD` · `CI_CMD` · `NOTIFY_CMD` | `gh` · `bash .github/ci/run.sh all` · `hwip notify` | pull requests, the landing repo's CI (set `CI_CMD` when the repo has no `.github/ci/run.sh`; `sutdol doctor` warns), a notification (only logged when the command is missing) |
 | `LANE_RUNNER` | none | run only on the host with this name |
 
 ## How sutdol compares

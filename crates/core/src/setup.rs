@@ -25,18 +25,35 @@ fn xml_escape(s: &str) -> String {
 }
 
 /// The hook settings, the Codex hooks file and a daily schedule for the binary at `bin` (its log goes next to the
-/// state in `state_dir`), as text to copy.
-pub fn init_text(bin: &str, state_dir: &Path) -> String {
+/// state in `state_dir`), as text to copy. `path` is the caller's PATH: launchd and cron start with a bare one, where
+/// `claude` and `gh` are usually missing.
+pub fn init_text(bin: &str, state_dir: &Path, path: &str) -> String {
     let sh_bin = shell_quote(bin);
     let state = state_dir.to_string_lossy();
+    let log = format!("{state}/run.log");
+    let env = if path.is_empty() {
+        String::new()
+    } else {
+        format!("PATH={} ", shell_quote(path))
+    };
     // cron reads a bare % as a newline, quoted or not
     let cron = format!(
-        "0 12 * * * mkdir -p {dir} && {sh_bin} run >> {log} 2>&1",
+        "0 12 * * * mkdir -p {dir} && {env}{sh_bin} run >> {qlog} 2>&1",
         dir = shell_quote(&state),
-        log = shell_quote(&format!("{state}/run.log"))
+        qlog = shell_quote(&log)
     )
     .replace('%', "\\%");
     let xml_bin = xml_escape(bin);
+    let xml_log = xml_escape(&log);
+    let xml_env = if path.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "\n  <key>EnvironmentVariables</key><dict><key>PATH</key><string>{}</string></dict>",
+            xml_escape(path)
+        )
+    };
+    let sh_state = shell_quote(&state);
     let hook = |args: &str| json!({"type": "command", "command": format!("{sh_bin} hook{args}"), "timeout": 5});
     let claude = json!({"hooks": {
         "UserPromptSubmit": [{"hooks": [hook("")]}],
@@ -68,14 +85,17 @@ Merge into ~/.codex/hooks.json, then trust the two hooks in Codex's /hooks:
 
 ## 3. Run it once a day
 
-macOS (launchd): save as ~/Library/LaunchAgents/dev.sutdol.run.plist, then `launchctl load` it:
+macOS (launchd): run `mkdir -p {sh_state}` (launchd does not create the log's directory), save this as
+~/Library/LaunchAgents/dev.sutdol.run.plist, then `launchctl load` it:
 
 ```xml
 <?xml version=\"1.0\" encoding=\"UTF-8\"?>
 <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">
 <plist version=\"1.0\"><dict>
   <key>Label</key><string>dev.sutdol.run</string>
-  <key>ProgramArguments</key><array><string>{xml_bin}</string><string>run</string></array>
+  <key>ProgramArguments</key><array><string>{xml_bin}</string><string>run</string></array>{xml_env}
+  <key>StandardOutPath</key><string>{xml_log}</string>
+  <key>StandardErrorPath</key><string>{xml_log}</string>
   <key>StartCalendarInterval</key><dict><key>Hour</key><integer>12</integer><key>Minute</key><integer>0</integer></dict>
 </dict></plist>
 ```
@@ -220,6 +240,15 @@ pub fn doctor(cfg: &Config, home: &Path, path: &str) -> Vec<Check> {
             "none: project lessons land in MEMORY.md; skill and global-rule PRs are off",
         ),
     });
+    if let Some(repo) = &cfg.improve_repo {
+        // the defaults below fit an agent-config style checkout; another repo needs the env var
+        if cfg.issue_cmd.is_none() && !repo.join("claude/tools/issue-graph.py").is_file() {
+            out.push(check("warn", "issue capture", "no LEARN_ISSUE_CMD and no claude/tools/issue-graph.py in the landing checkout: bug and config observations cannot be filed"));
+        }
+        if cfg.ci_cmd.is_none() && !repo.join(".github/ci/run.sh").is_file() {
+            out.push(check("warn", "landing CI", "no CI_CMD and no .github/ci/run.sh in the landing checkout: skill and global-rule landings fail their CI step"));
+        }
+    }
     if cfg.improve_repo.is_some()
         && !on_path(&cfg.gh_cmd, path)
         && !Path::new(&cfg.gh_cmd).is_file()
@@ -242,7 +271,11 @@ mod tests {
 
     #[test]
     fn init_json_blocks_parse_and_name_the_binary() {
-        let text = init_text("/opt/bin/sutdol", Path::new("/s/learn"));
+        let text = init_text(
+            "/opt/bin/sutdol",
+            Path::new("/s/learn"),
+            "/opt/bin:/usr/bin",
+        );
         let blocks: Vec<&str> = text
             .split("```json\n")
             .skip(1)
@@ -259,13 +292,16 @@ mod tests {
         }
         assert!(text.contains("<string>/opt/bin/sutdol</string><string>run</string>"));
         assert!(text.contains(
-            "0 12 * * * mkdir -p /s/learn && /opt/bin/sutdol run >> /s/learn/run.log 2>&1"
+            "0 12 * * * mkdir -p /s/learn && PATH=/opt/bin:/usr/bin /opt/bin/sutdol run >> /s/learn/run.log 2>&1"
+        ));
+        assert!(text.contains(
+            "<key>PATH</key><string>/opt/bin:/usr/bin</string></dict>\n  <key>StandardOutPath</key><string>/s/learn/run.log</string>"
         ));
     }
 
     #[test]
     fn init_quotes_a_binary_path_with_spaces_and_xml_characters() {
-        let text = init_text("/Users/A B/bin/sut&dol", Path::new("/h/state dir"));
+        let text = init_text("/Users/A B/bin/sut&dol", Path::new("/h/state dir"), "");
         let block = text
             .split("```json\n")
             .nth(1)
@@ -283,7 +319,7 @@ mod tests {
             "mkdir -p '/h/state dir' && '/Users/A B/bin/sut&dol' run >> '/h/state dir/run.log' 2>&1"
         ));
         assert_eq!(shell_quote("it's"), "'it'\\''s'");
-        let pct = init_text("/opt/sutdol", Path::new("/h/50%"));
+        let pct = init_text("/opt/sutdol", Path::new("/h/50%"), "");
         assert!(
             pct.contains("mkdir -p '/h/50\\%' && /opt/sutdol run >> '/h/50\\%/run.log' 2>&1"),
             "cron % escaped"
@@ -294,7 +330,7 @@ mod tests {
     fn doctor_sees_a_hook_installed_with_a_quoted_path() {
         let home = std::env::temp_dir().join(format!("sutdol-doctor-q-{}", std::process::id()));
         std::fs::create_dir_all(home.join(".claude")).unwrap();
-        let text = init_text("/Users/A B/bin/sutdol", Path::new("/s"));
+        let text = init_text("/Users/A B/bin/sutdol", Path::new("/s"), "");
         let block = text
             .split("```json\n")
             .nth(1)
@@ -319,6 +355,16 @@ mod tests {
         assert_eq!(level("transcripts"), Some("fail"));
         assert_eq!(level("recall hook"), Some("warn"));
         assert_eq!(level("landing checkout"), Some("ok"));
+        assert_eq!(level("issue capture"), None);
+        let cfg = Config::from_lookup(|k| match k {
+            "HOME" => Some(h.clone()),
+            "IMPROVE_REPO" => Some(h.clone()),
+            _ => None,
+        });
+        let checks = doctor(&cfg, &home, "");
+        let level = |name: &str| checks.iter().find(|c| c.name == name).map(|c| c.level);
+        assert_eq!(level("issue capture"), Some("warn"));
+        assert_eq!(level("landing CI"), Some("warn"));
         std::fs::create_dir_all(home.join(".claude/projects")).unwrap();
         std::fs::write(
             home.join(".claude/settings.json"),

@@ -31,7 +31,7 @@ sutdol doctor    # 전제 조건마다 ok / warn / fail 한 줄. learn 이 불�
 
 ### 2. 돌리기
 
-`sutdol init` 이 출력하는 launchd plist 나 cron 줄이 매일 12:00 `sutdol run` 을 부른다. 손으로 돌릴 때:
+`sutdol init` 이 출력하는 launchd plist 나 cron 줄이 매일 12:00 `sutdol run` 을 부른다. 둘 다 `init` 을 실행한 셸의 PATH 를 실어 `claude`·`gh` 를 찾는다. 손으로 돌릴 때:
 
 ```bash
 sutdol run                       # retain → consolidate → judge 한 번 (최근 3일)
@@ -135,8 +135,8 @@ LEARN_HOLDOUT_PCT=50 sutdol run   # holdout 비율 (0~90, 기본 30)
 | `CODEX_SESSIONS_DIR` | `$CODEX_HOME/sessions` → `~/.codex/sessions` | Codex 세션 |
 | `PI_CODING_AGENT_SESSION_DIR` | `~/.pi/agent/sessions` | pi 세션 |
 | `SUTDOL_MEMORY` | 켜짐 | `0` 이면 memory 착지 끔 |
-| `LEARN_ISSUE_CMD` | `python3 <IMPROVE_REPO>/claude/tools/issue-graph.py` | 버그·설정 관찰을 이슈로 |
-| `CI_CMD` · `GH_CMD` · `NOTIFY_CMD` | `bash .github/ci/run.sh all` · `gh` · `hwip notify` | 승격 CI · GitHub · 알림 |
+| `LEARN_ISSUE_CMD` | `python3 <IMPROVE_REPO>/claude/tools/issue-graph.py` | 버그·설정 관찰을 이슈로. `IMPROVE_REPO` 에 이 스크립트가 없으면 지정한다(`sutdol doctor` 가 경고) |
+| `CI_CMD` · `GH_CMD` · `NOTIFY_CMD` | `bash .github/ci/run.sh all` · `gh` · `hwip notify` | 승격 CI(`IMPROVE_REPO` 에 `.github/ci/run.sh` 가 없으면 `CI_CMD` 지정, `sutdol doctor` 가 경고) · GitHub · 알림(명령이 없으면 로그만) |
 | `LANE_RUNNER` | 없음 | 레인 호스트 이름 — 정하면 다른 호스트에서는 retain·consolidate·judge 가 아무것도 하지 않는다. 없으면 어느 호스트든 돈다 |
 
 ## 로드맵
