@@ -6,7 +6,7 @@
 sutdol은 일부 세션에만 교훈을 보여 주고 두 그룹에서 실수가 반복된 비율과 사람이 교정한 비율을 비교한다.
 
 Claude Code와 Codex CLI 세션에서 실패한 도구 호출과 사용자 교정을 모은다. pi 세션도 있으면 읽는다.
-설정한 모델이 반복된 실수를 한 줄 교훈으로 압축한다. 효과가 확인된 교훈은 `MEMORY.md`·스킬·규칙에 반영할 수 있고,
+내장 예방 문구를 쓰거나 설정한 모델로 맞춤 교훈을 만든다. 효과가 확인된 교훈은 `MEMORY.md`·스킬·규칙에 반영할 수 있고,
 역효과가 확인된 교훈은 폐기한다. Rust 바이너리 하나로 실행하며 상태는 로컬 SQLite에 저장한다.
 
 이름은 칼을 가는 숫돌에서 따왔다.
@@ -14,6 +14,31 @@ Claude Code와 Codex CLI 세션에서 실패한 도구 호출과 사용자 교�
 [![ci](https://github.com/tak-bro/sutdol/actions/workflows/ci.yml/badge.svg)](https://github.com/tak-bro/sutdol/actions/workflows/ci.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![MSRV 1.89](https://img.shields.io/badge/rust-1.89%2B-orange.svg)](Cargo.toml)
+
+## 별도 모델 없이 교훈을 학습할 수 있나?
+
+저장소를 복제한 뒤 `cargo install --locked --path crates/cli`로 설치한다.
+
+```sh
+sutdol local          # 최근 14일 중 완료된 UTC 날짜에서 반복 실패를 학습
+sutdol local init     # 복사할 훅 설정과 예약 실행 명령 출력
+sutdol local impact   # 교훈별 재발률과 사용자 교정률 확인
+```
+
+예를 들어 서로 다른 두 세션에서 변경된 파일에 쓰기를 시도하면 다음 Edit 호출 때 파일을 다시 읽으라는 교훈을 줄 수 있다.
+Read에는 이 교훈이 나오지 않는다. `local init`이 출력한 훅을 등록하고 매일 `sutdol local run`을 실행하면 결과가 누적된다.
+실험이 섞이지 않게 에이전트마다 한 방식의 훅만 사용한다.
+
+- **로컬 학습**은 같은 도구나 셸 프로그램에서 같은 내장 오류 유형이 두 세션 이상 반복될 때 고정 문구로 시험한다.
+  교훈이 많으면 세션별로 순서를 바꾼다. 호출당 최대 3개·600자다. 승자는 훅에 남고 연속 두 번 패배하면 폐기된다.
+- **모델 학습**은 `sutdol run`으로 실행한다. 모델이 사용자 교정과 오류를 해석해 교훈을 쓰고 승자는 메모리나 규칙에 반영할 수 있다.
+- `sutdol local impact`와 `sutdol impact`는 각 방식의 저장 상태와 현재 표본을 읽기만 한다. 두 그룹에 각각 15세션 이상 필요하다.
+  사용자 교정이 늘면 승리를 보류한다. 같은 집계와 판정은 중복 인정하지 않는다. 비교하려면 대조군 비율을 0보다 크게 둔다.
+
+기본 로컬 상태는 `~/.claude/state/learn/local`에 있다. 세션 ID, 시각, 도구·프로그램 이름, 패턴 ID와 고정 교훈을 저장한다.
+프롬프트·오류 본문·명령 인수는 저장하지 않는다. 모델 호출, 프로젝트 수정, PR과 알림 전송도 하지 않는다.
+훅으로 전달한 교훈은 에이전트의 컨텍스트에 포함된다. 환경 변수를 바꿨다면 훅과 예약 실행에도 같은 값을 지정한다.
+중단하려면 로컬 훅과 예약 실행을 제거한다.
 
 ## 내 에이전트는 어떤 실수를 반복하나?
 
@@ -60,7 +85,7 @@ cargo run --locked -- demo
 한 그룹이라도 15세션 미만이면 `wait`, 차이가 불분명하면 `open`, 재발률이 유의하게 높아지면 `loss`다.
 같은 집계와 판정으로 다시 실행해도 승수가 늘지 않는다. [실제 세션 설정](#사용법)
 
-실제 학습에서는 설정한 모델 명령에 민감 정보를 가린 프롬프트를 보낸다. 설정에 따라 GitHub·이슈·알림 명령도 데이터를 외부로 보낼 수 있다.
+모델 학습에서는 설정한 모델 명령에 민감 정보를 가린 프롬프트를 보낸다. 설정에 따라 GitHub·이슈·알림 명령도 데이터를 외부로 보낼 수 있다.
 
 ![교훈이 자리를 얻는 과정: 에이전트가 같은 실수를 반복하면 일부 세션에만 교훈을 보여 주고, 그쪽에서 실수가 덜 나올 때만 남긴다](docs/assets/how-it-works.png)
 
@@ -103,7 +128,7 @@ sutdol doctor    # 전제 조건마다 ok / warn / fail 한 줄. learn 이 불�
 
 필요한 것:
 
-- **`claude` CLI** — 교훈 문장(사실 추출·관찰 정리)을 쓰는 모델. 기본 `claude -p`, 모델은 `LEARN_MODEL`(기본 `haiku`). 다른 명령은 `IMPROVE_MODEL_CMD`.
+- **`claude` CLI** (모델 학습용) — 교훈 문장(사실 추출·관찰 정리)을 쓰는 모델. 기본 `claude -p`, 모델은 `LEARN_MODEL`(기본 `haiku`). 다른 명령은 `IMPROVE_MODEL_CMD`.
 - **착지 레포(선택)** — skill 교훈·전역 규칙·이슈를 여는 체크아웃. `IMPROVE_REPO`(없으면 `AGENT_CONFIG`). 둘 다 없으면 그 착지는 꺼지고 project 교훈만 `MEMORY.md` 에 쓴다.
 - **`gh` 로그인** — skill 승격 PR(자동 머지)과 전역 규칙 draft PR 을 연다.
 - **recall 훅** — `sutdol hook`(Codex 는 `sutdol hook --codex`). `sutdol init` 이 붙여 넣을 설정을 출력한다. 세션마다 교훈을 holdout 으로 나눠 주입하고 노출을 기록한다. 이 훅이 없으면 판정할 노출이 없어 winner 가 나오지 않는다.

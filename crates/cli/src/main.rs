@@ -2,7 +2,7 @@ mod scan;
 
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: sutdol [--version | --help]\n       sutdol scan [--today YYYY-MM-DD] [--days N] [--details | --rules]\n       sutdol demo               (offline A/B examples)\n       sutdol retain [--today YYYY-MM-DD] [--days N] [--rebuild]\n       sutdol consolidate | judge | status\n       sutdol run [--today YYYY-MM-DD] [--days N]\n       sutdol hook [--codex]      (an agent hook: JSON payload on stdin)\n       sutdol init | doctor       (what to paste where; what is missing)";
+const USAGE: &str = "usage: sutdol [--version | --help]\n       sutdol local [run] [--today YYYY-MM-DD] [--days N]\n       sutdol local init | local hook [--codex] | local impact | impact\n       sutdol scan [--today YYYY-MM-DD] [--days N] [--details | --rules]\n       sutdol demo               (offline A/B examples)\n       sutdol retain [--today YYYY-MM-DD] [--days N] [--rebuild]\n       sutdol consolidate | judge | status\n       sutdol run [--today YYYY-MM-DD] [--days N]\n       sutdol hook [--codex]      (an agent hook: JSON payload on stdin)\n       sutdol init | doctor       (what to paste where; what is missing)";
 
 /// learn.py's flags (`--today`, `--days`, `--rebuild`), parsed like its argparse.
 #[derive(Debug, Default, Clone, PartialEq)]
@@ -151,9 +151,8 @@ fn status() -> ExitCode {
 }
 
 /// `sutdol hook [--codex]`: the recall hook. Always exit 0, with the hook's JSON line or nothing on stdout.
-fn hook(args: &[String]) -> ExitCode {
+fn hook(args: &[String], cfg: &sutdol_core::config::Config) -> ExitCode {
     use std::io::Read;
-    let cfg = sutdol_core::config::Config::from_env();
     // a panic inside the hook is caught and turns into no output; keep the default panic message off the agent's stderr
     std::panic::set_hook(Box::new(|_| {}));
     let mut stdin = Vec::new();
@@ -169,17 +168,18 @@ fn hook(args: &[String]) -> ExitCode {
 }
 
 /// `sutdol init`: the hook settings and a daily schedule for this binary, printed (nothing written).
-fn init() -> ExitCode {
+fn init(cfg: &sutdol_core::config::Config, local: bool) -> ExitCode {
     let bin = std::env::current_exe().map_or_else(
         |_| "sutdol".to_string(),
         |p| p.to_string_lossy().into_owned(),
     );
-    let cfg = sutdol_core::config::Config::from_env();
     let path = std::env::var("PATH").unwrap_or_default();
-    print!(
-        "{}",
-        sutdol_core::setup::init_text(&bin, &cfg.state_dir, &path)
-    );
+    let render = if local {
+        sutdol_core::setup::local_init_text
+    } else {
+        sutdol_core::setup::init_text
+    };
+    print!("{}", render(&bin, &cfg.state_dir, &path));
     ExitCode::SUCCESS
 }
 
@@ -199,16 +199,72 @@ fn doctor() -> ExitCode {
     }
 }
 
+fn local(args: &[String]) -> ExitCode {
+    let mut cfg = scan::source_config();
+    cfg.state_dir.push("local");
+    match args.first().map(String::as_str) {
+        Some("hook") => return hook(&args[1..], &cfg),
+        Some("init") if args.len() == 1 => return init(&cfg, true),
+        Some("impact") if args.len() == 1 => return impact(&cfg),
+        _ => {}
+    }
+    let range = if args.first().is_some_and(|v| v == "run") {
+        &args[1..]
+    } else {
+        args
+    };
+    let days = match scan::window(range) {
+        Ok(days) => days,
+        Err(e) => {
+            eprintln!("sutdol local: {e}\n{USAGE}");
+            return ExitCode::from(2);
+        }
+    };
+    let roots = [
+        ("claude", &cfg.projects_dir),
+        ("codex", &cfg.codex_dir),
+        ("pi", &cfg.pi_dir),
+    ];
+    let selected: Vec<_> = roots
+        .iter()
+        .filter(|(name, _)| cfg.sources.iter().any(|s| s == name))
+        .collect();
+    if !selected.iter().any(|(_, dir)| dir.is_dir())
+        || (std::env::var("SUTDOL_SOURCES").is_ok_and(|s| !s.trim().is_empty())
+            && selected.iter().any(|(_, dir)| !dir.is_dir()))
+    {
+        eprintln!(
+            "sutdol local: missing transcript directory. Check SUTDOL_SOURCES and agent paths."
+        );
+        return ExitCode::FAILURE;
+    }
+    let source = composite_source(&cfg);
+    single(
+        "local",
+        sutdol_core::judge::local::run(&cfg, &source, &days).map_err(|e| e.to_string()),
+    )
+}
+
+fn impact(cfg: &sutdol_core::config::Config) -> ExitCode {
+    single(
+        "impact",
+        sutdol_core::judge::impact(cfg).map_err(|e| e.to_string()),
+    )
+}
+
 fn main() -> ExitCode {
+    use sutdol_core::config::Config;
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
+        Some("local") => local(&args[1..]),
+        Some("impact") if args.len() == 1 => impact(&Config::from_env()),
         Some("scan") => scan::run(&args[1..]),
         Some("demo") if args.len() == 1 => {
             sutdol_core::judge::demo();
             ExitCode::SUCCESS
         }
-        Some("hook") => hook(&args[1..]),
-        Some("init") if args.len() == 1 => init(),
+        Some("hook") => hook(&args[1..], &Config::from_env()),
+        Some("init") if args.len() == 1 => init(&Config::from_env(), false),
         Some("doctor") if args.len() == 1 => doctor(),
         Some("--version" | "-V") => {
             println!("sutdol {}", sutdol_core::VERSION);

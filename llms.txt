@@ -2,6 +2,13 @@
 
 > sutdol is a self-improving memory for AI coding agents (Claude Code and Codex CLI; pi sessions are read when present). It reads local agent transcripts, turns repeated mistakes and human corrections into one-line lessons, shows each lesson to a treat group of sessions and hides it from a holdout group, and keeps only lessons that a one-sided A/B test shows reduce the mistake. Routines repeated without a skill become new-skill issues. One Rust binary, SQLite state, Apache-2.0.
 
+## Can I run the learning loop without an LLM?
+
+`sutdol local` starts isolated trials when the same built-in failure family recurs across two sessions for a tool or program.
+`sutdol local init` prints hook settings and a daily `sutdol local run` schedule. Winners stay in recall and repeat losses retire.
+No model, file landing, PRs or notifications. State lives under LEARN_STATE_DIR/local.
+Use `sutdol local impact` for local trials and `sutdol impact` for model-written lessons. Both show recurrence and correction rates by group.
+
 ## Which mistakes recur in my own sessions?
 
 Run `sutdol scan` for the last 14 completed UTC days of local transcripts. It needs no model, hooks or database.

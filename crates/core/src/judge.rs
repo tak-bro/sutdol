@@ -2,6 +2,8 @@
 //!
 //! The acting loop, `cleanup` and `SI.notify` live in `act.rs`; `run` calls them in Python's order.
 
+pub mod local;
+
 use crate::act::{act_all, cleanup, notify};
 use crate::clock::{utc_now, utc_stamp};
 use crate::config::Config;
@@ -201,11 +203,42 @@ pub fn run(cfg: &Config) -> Result<Option<Vec<String>>, Box<dyn std::error::Erro
         return Ok(None);
     }
     let con = connect(&cfg.state_dir)?;
+    let mut decided = score(cfg, &con)?;
+    // a PR merged since the last run is settled before act_all looks at winners
+    decided.extend(follow_proposed(cfg, &con));
+    decided.extend(act_all(cfg, &con)?);
+    write_recall(&con, cfg)?;
+    cleanup(cfg, utc_now());
+    if !decided.is_empty() {
+        let body = decided.join("\n");
+        notify(
+            cfg,
+            &format!("learn: {} decided", decided.len()),
+            clip(&body, 500),
+            false,
+        );
+    }
+    println!(
+        "judge: {}",
+        if decided.is_empty() {
+            "nothing decided".to_string()
+        } else {
+            decided.join("; ")
+        }
+    );
+    Ok(Some(decided))
+}
+
+fn retained_days(con: &Connection) -> rusqlite::Result<HashSet<String>> {
+    con.prepare("SELECT day FROM days WHERE events_done = 1")?
+        .query_map([], |r| r.get(0))?
+        .collect()
+}
+
+// Only statistical decisions. Local trials stop here, before any external actions.
+fn score(cfg: &Config, con: &Connection) -> Result<Vec<String>, Box<dyn std::error::Error>> {
     let exposures = read_exposures(cfg)?;
-    let retained: HashSet<String> = con
-        .prepare("SELECT day FROM days WHERE events_done = 1")?
-        .query_map([], |r| r.get::<_, String>(0))?
-        .collect::<Result<_, _>>()?;
+    let retained = retained_days(con)?;
     let observations: Vec<(String, Option<String>, Option<String>)> = con
         .prepare(
             "SELECT id, text, status FROM observations WHERE status IN ('active', 'winner') \
@@ -215,7 +248,7 @@ pub fn run(cfg: &Config) -> Result<Option<Vec<String>>, Box<dyn std::error::Erro
         .collect::<Result<_, _>>()?;
     let mut decided = Vec::new();
     for (id, text, status) in observations {
-        let (t, h) = arm_counts(&con, &id, &exposures, &retained)?;
+        let (t, h) = arm_counts(con, &id, &exposures, &retained)?;
         let ([n_t, k_t, c_t], [n_h, k_h, c_h]) = (t, h);
         let Some((verdict, p_win, p_loss)) = evaluate(t, h) else {
             continue;
@@ -255,7 +288,7 @@ pub fn run(cfg: &Config) -> Result<Option<Vec<String>>, Box<dyn std::error::Erro
         let settled = prev.is_some_and(|p| p.verdict.as_deref() == Some(verdict));
         if verdict == "guard" {
             note(
-                &con,
+                con,
                 &id,
                 &text,
                 &status,
@@ -270,35 +303,72 @@ pub fn run(cfg: &Config) -> Result<Option<Vec<String>>, Box<dyn std::error::Erro
             p_win.min(p_loss)
         );
         if verdict == "loss" && settled {
-            set_status(&con, &id, "retired", &why)?;
+            set_status(con, &id, "retired", &why)?;
             decided.push(format!("retired {id}"));
         } else if verdict == "win" && settled && status.as_deref() == Some("active") {
-            set_status(&con, &id, "winner", &why)?;
+            set_status(con, &id, "winner", &why)?;
         }
     }
-    // a PR merged since the last run is settled before act_all looks at winners
-    decided.extend(follow_proposed(cfg, &con));
-    decided.extend(act_all(cfg, &con)?);
-    write_recall(&con, cfg)?;
-    cleanup(cfg, utc_now());
-    if !decided.is_empty() {
-        let body = decided.join("\n");
-        notify(
-            cfg,
-            &format!("learn: {} decided", decided.len()),
-            clip(&body, 500),
-            false,
+    Ok(decided)
+}
+
+/// A live snapshot, including groups too small to have a stored verdict. Never settles a trial.
+pub fn impact(cfg: &Config) -> Result<(), Box<dyn std::error::Error>> {
+    use rusqlite::OpenFlags;
+    let path = cfg.state_dir.join("learn.db");
+    if !path.try_exists()? {
+        println!("No trials yet.");
+        return Ok(());
+    }
+    let con = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let tx = con.unchecked_transaction()?;
+    let retained = retained_days(&tx)?;
+    let exposures = read_exposures(cfg)?;
+    let mut st = tx.prepare("SELECT id,scope,status,text FROM observations WHERE kind='lesson' AND status!='candidate' ORDER BY status,scope,id")?;
+    let mut rows = st.query([])?;
+    let mut count = 0;
+    println!("Lesson impact · shown vs hidden · completed days only");
+    while let Some(row) = rows.next()? {
+        let id: String = row.get(0)?;
+        let (t, h) = arm_counts(&tx, &id, &exposures, &retained)?;
+        let ([n, k, c], [m, l, d]) = (t, h);
+        let rate = |hits: i64, total: i64| {
+            if total == 0 {
+                "—".to_string()
+            } else {
+                format!(
+                    "{hits}/{total} ({:.0}%)",
+                    100.0 * hits as f64 / total as f64
+                )
+            }
+        };
+        let verdict = evaluate(t, h).map_or_else(
+            || {
+                format!(
+                    "wait · need {} shown, {} hidden",
+                    (MIN_ARM - n).max(0),
+                    (MIN_ARM - m).max(0)
+                )
+            },
+            |(v, _, _)| v.to_string(),
         );
+        let field = |i: usize| -> rusqlite::Result<String> {
+            Ok(row
+                .get::<_, Option<String>>(i)?
+                .unwrap_or_default()
+                .escape_debug()
+                .to_string())
+        };
+        println!("\n{} [{}]  {}", field(1)?, field(2)?, field(3)?);
+        println!("  Repeat mistake    {} vs {}", rate(k, n), rate(l, m));
+        println!("  Human correction  {} vs {}", rate(c, n), rate(d, m));
+        println!("  Current sample    {verdict}");
+        count += 1;
     }
-    println!(
-        "judge: {}",
-        if decided.is_empty() {
-            "nothing decided".to_string()
-        } else {
-            decided.join("; ")
-        }
-    );
-    Ok(Some(decided))
+    if count == 0 {
+        println!("No trials yet.");
+    }
+    Ok(())
 }
 
 #[cfg(test)]

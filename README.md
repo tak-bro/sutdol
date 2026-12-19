@@ -5,8 +5,8 @@ one lesson at a time. It shows the lesson to some sessions, hides it from others
 and human corrections.
 
 This self-improving memory runs as one Rust binary with local SQLite storage. It reads failed tool calls and
-corrections from Claude Code, Codex CLI and optional pi transcripts. Your configured model turns recurring
-patterns into one-line lessons. Winners can land in `MEMORY.md`, skills or rules. Losing lessons retire.
+corrections from Claude Code, Codex CLI and optional pi transcripts. Run model-free trials with built-in advice, or let your model
+write custom lessons that can land in `MEMORY.md`, skills or rules. Losing lessons retire.
 
 The name is Korean for whetstone (숫돌).
 
@@ -15,6 +15,44 @@ The name is Korean for whetstone (숫돌).
 [![MSRV 1.89](https://img.shields.io/badge/rust-1.89%2B-orange.svg)](Cargo.toml)
 
 [한국어](README.ko.md)
+
+## Can my agent learn without another model?
+
+Yes. From a clone, install with `cargo install --locked --path crates/cli`. Then run:
+
+```sh
+sutdol local          # learn from the last 14 completed UTC days
+sutdol local init     # print hook settings and a daily schedule to copy
+sutdol local impact   # see recurrences and corrections per lesson
+```
+
+For example, if two sessions try to edit a file after it changed, the next eligible Edit call can get
+a reminder to re-read the file. A Read call won't trigger that Edit reminder. Put the hooks from
+`local init` in your agent settings and run `sutdol local run` daily to count outcomes.
+Use one hook setup per agent to avoid mixing experiments.
+
+| | Model-free · `sutdol local` | Custom lessons · `sutdol run` |
+|---|---|---|
+| Learns from | Known failures across distinct sessions per tool or shell program | Tool failures and human feedback interpreted by your model |
+| Advice | Fixed, built-in text | Model-written, scrubbed lessons |
+| Winners | Stay in local recall | Can land in memory, skills or rules |
+| Results | `sutdol local impact` | `sutdol impact` |
+
+Local trials start after two sessions match the same built-in pattern in the same scope.
+The hook rotates crowded scopes by session before assigning groups. It keeps the same three-lesson
+and 600-character call budgets. A trial needs at least 15 eligible sessions per group.
+Two consecutive recorded wins mark a winner. Two losses retire the lesson. Unchanged counts and verdict
+do not count again. More human corrections can block a win.
+
+Both impact commands are read-only. They show the saved status and a fresh comparison of shown vs hidden
+sessions using retained exposures. A current sample can differ from the saved decision.
+Keep a nonzero `LEARN_HOLDOUT_PCT` for comparisons.
+
+Local state lives under `$LEARN_STATE_DIR/local` (default `~/.claude/state/learn/local`).
+It stores session IDs, timestamps, scope names, pattern IDs and fixed advice. No prompts, error bodies or
+command arguments are saved by this mode. Local runs skip model calls, project edits, PRs and notifications.
+Injected hints become part of the coding agent's context. Keep custom environment settings consistent across
+your shell, hooks and daily job. Remove the local hooks and schedule to stop.
 
 ## What does my coding agent keep getting wrong?
 
@@ -97,6 +135,8 @@ decides. A lesson that cuts the mistake while making you correct the agent more 
 
 ## Quickstart
 
+For model-written lessons:
+
 ```bash
 cargo install --git https://github.com/tak-bro/sutdol --locked sutdol   # or a release binary (gh attestation verify)
 sutdol init      # prints the hook settings for Claude Code / Codex and a daily schedule — paste them
@@ -105,7 +145,7 @@ sutdol run       # retain → consolidate → judge, once (the schedule then run
 sutdol status    # events, facts, lessons under test
 ```
 
-You need the `claude` CLI, which writes the lessons with `claude -p --model haiku` (set `IMPROVE_MODEL_CMD` to use
+For model-written lessons you need the `claude` CLI, which writes the lessons with `claude -p --model haiku` (set `IMPROVE_MODEL_CMD` to use
 another command), and at least one agent that keeps its sessions on this machine.
 
 ## How it works
@@ -160,6 +200,9 @@ in the text.
 | command | what it does |
 |---|---|
 | `sutdol scan [--days N] [--today D] [--details or --rules]` | find recurring errors and suggest preventive rules offline |
+| `sutdol local [run] [--today D] [--days N]` | learn and judge built-in reminders in separate local state |
+| `sutdol local init` | print setup for `sutdol local hook` and a daily local run |
+| `sutdol impact` / `sutdol local impact` | show live A/B counts and sample requirements |
 | `sutdol demo` | compare all five outcomes on synthetic sessions offline |
 | `sutdol run [--today D] [--days N]` | retain → consolidate → judge. A failing step is reported on stderr and the next one runs (exit 0) |
 | `sutdol retain [--today D] [--days N] [--rebuild]` | transcripts → events and facts (default: the last 3 finished days) |

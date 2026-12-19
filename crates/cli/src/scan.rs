@@ -30,85 +30,6 @@ impl<'a> Evidence<'a> {
     }
 }
 
-// Match normalized errors only. Never turn arbitrary log text into an instruction.
-const PREVENTION: &[(&str, &str, &str)] = &[
-    (
-        "file has been modified since read",
-        "Stale edit",
-        "Re-read the changed file and reconcile concurrent edits before retrying a write.",
-    ),
-    (
-        "string to replace not found",
-        "Edit target missing",
-        "Read the current target and match a unique block including its exact indentation before replacing text.",
-    ),
-    (
-        "file has not been read yet",
-        "Blind edit",
-        "Read the target file before editing it.",
-    ),
-    (
-        "no matches found:",
-        "Unmatched shell glob",
-        "Quote literal glob characters in shell arguments. Check matches before expanding a wildcard.",
-    ),
-    (
-        "command not found:",
-        "Missing command",
-        "Check the executable and project toolchain before retrying a missing command.",
-    ),
-    (
-        "no such file or directory",
-        "Missing path",
-        "Confirm the working directory and resolve the target path before retrying a failed file operation.",
-    ),
-    (
-        "file does not exist",
-        "Missing file",
-        "Locate the file in the current checkout before opening it.",
-    ),
-    (
-        "this session is isolated in the worktree",
-        "Wrong checkout",
-        "Resolve paths from the active worktree root before editing.",
-    ),
-    (
-        "working directory <path> no longer exists",
-        "Removed directory",
-        "Switch to an existing checkout before running another command after worktree cleanup.",
-    ),
-    (
-        "no commits between",
-        "Empty pull request",
-        "Compare the head and base branches and verify the intended commits before opening a pull request.",
-    ),
-    (
-        "hook:commit-convention.",
-        "Commit hook",
-        "Read the repository commit convention and check the subject and body before committing.",
-    ),
-    (
-        "non-fast-forward",
-        "Diverged branch",
-        "Fetch and inspect the remote changes before retrying a rejected push. Preserve others' commits.",
-    ),
-    (
-        "address already in use",
-        "Busy port",
-        "Identify the listener and choose an available port before starting another server.",
-    ),
-    (
-        "permission denied",
-        "Permission denied",
-        "Check the required access and ask for authorization before retrying a denied operation.",
-    ),
-    (
-        "unclosed group",
-        "Invalid regular expression",
-        "Use fixed-string search for literal text and check escaping before retrying a regular expression.",
-    ),
-];
-
 fn report(events: &[retain::Event], days: &[String], rules: bool, details: bool) {
     let mut patterns = BTreeMap::new();
     let mut advice = BTreeMap::new();
@@ -140,11 +61,7 @@ fn report(events: &[retain::Event], days: &[String], rules: bool, details: bool)
             .entry(e.sig.as_str())
             .or_insert_with(Evidence::default)
             .add(e);
-        let sig = e.sig.to_ascii_lowercase();
-        if let Some(&(_, label, rule)) = PREVENTION
-            .iter()
-            .find(|(needle, _, _)| sig.contains(needle))
-        {
+        if let Some((label, rule)) = sutdol_core::judge::local::prevention(&e.sig) {
             advice
                 .entry((label, rule))
                 .or_insert_with(Evidence::default)
@@ -220,29 +137,7 @@ fn report(events: &[retain::Event], days: &[String], rules: bool, details: bool)
     }
 }
 
-pub(super) fn run(args: &[String]) -> ExitCode {
-    let mut range = Vec::new();
-    let mut mode = None;
-    for arg in args {
-        match arg.as_str() {
-            "--rules" | "--details" if mode.is_none() => mode = Some(arg.as_str()),
-            _ => range.push(arg.clone()),
-        }
-    }
-    let days = parse_flags("scan", &range).and_then(|flags| {
-        let n = flags.days.unwrap_or(14);
-        if !(1..=365).contains(&n) {
-            return Err("--days must be between 1 and 365".into());
-        }
-        retain::finished_days(flags.today.as_deref(), n)
-    });
-    let days = match days {
-        Ok(days) => days,
-        Err(e) => {
-            eprintln!("sutdol scan: {e}\n{USAGE}");
-            return ExitCode::from(2);
-        }
-    };
+pub(super) fn source_config() -> Config {
     let mut cfg = Config::from_env();
     // Unlike retain, scan has no days to seal. Auto-discover installed agents.
     if std::env::var("SUTDOL_SOURCES")
@@ -254,6 +149,37 @@ pub(super) fn run(args: &[String]) -> ExitCode {
     {
         cfg.sources.retain(|name| name != "claude");
     }
+    cfg
+}
+
+pub(super) fn window(range: &[String]) -> Result<Vec<String>, String> {
+    parse_flags("scan", range).and_then(|flags| {
+        let n = flags.days.unwrap_or(14);
+        if !(1..=365).contains(&n) {
+            return Err("--days must be between 1 and 365".into());
+        }
+        retain::finished_days(flags.today.as_deref(), n)
+    })
+}
+
+pub(super) fn run(args: &[String]) -> ExitCode {
+    let mut range = Vec::new();
+    let mut mode = None;
+    for arg in args {
+        match arg.as_str() {
+            "--rules" | "--details" if mode.is_none() => mode = Some(arg.as_str()),
+            _ => range.push(arg.clone()),
+        }
+    }
+    let days = window(&range);
+    let days = match days {
+        Ok(days) => days,
+        Err(e) => {
+            eprintln!("sutdol scan: {e}\n{USAGE}");
+            return ExitCode::from(2);
+        }
+    };
+    let cfg = source_config();
     let source = composite_source(&cfg);
     let rules = mode == Some("--rules");
     match retain::walk_days(&source, &days.iter().cloned().collect()) {
