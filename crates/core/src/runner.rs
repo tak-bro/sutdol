@@ -1,9 +1,13 @@
-//! Ports self-improve.py `runner_ok`: the lane runs only on the host named by LANE_RUNNER.
+//! Ports self-improve.py `runner_ok`: with LANE_RUNNER set, the lane runs only on the host it names.
 
 use std::process::Command;
 
-/// True when this host is the lane runner; otherwise prints one line on stderr and returns false (caller exits 0).
-pub fn runner_ok(want: &str) -> bool {
+/// True when no runner is named or this host is the runner; otherwise prints one line on stderr and returns false
+/// (caller exits 0).
+pub fn runner_ok(want: Option<&str>) -> bool {
+    let Some(want) = want else {
+        return true;
+    };
     let host = local_host_name();
     let ok = host == want;
     if !ok {
@@ -43,7 +47,8 @@ mod tests {
     #[test]
     fn this_host_is_the_runner_and_another_name_is_not() {
         let host = local_host_name();
-        assert!(runner_ok(&host));
-        assert!(!runner_ok("no-such-host-name"));
+        assert!(runner_ok(Some(&host)));
+        assert!(!runner_ok(Some("no-such-host-name")));
+        assert!(runner_ok(None), "no runner named: any host runs");
     }
 }

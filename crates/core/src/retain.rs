@@ -13,16 +13,19 @@ use crate::redact::scrub;
 use crate::runner::runner_ok;
 use crate::scopes::{bash_program, scope};
 use crate::signature::{HOOK, WS, error_line, signature};
-use crate::source::TranscriptSource;
+use crate::source::{Pending, TranscriptSource, err, os_message};
 use crate::store::connect;
 use fancy_regex::Regex;
 use rusqlite::OptionalExtension;
 use serde_json::{Map, Value};
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::sync::LazyLock;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{LazyLock, OnceLock};
 
 const TEXT_MAX: usize = 600; // an event's error text / correction as stored
 const CALL_MAX: usize = 300; // the call it answers
+/// Walk threads: past 8 a 2.3 GB, 13k-transcript walk got no faster and each thread adds its allocator footprint.
+const MAX_WORKERS: usize = 8;
 const QUOTE_MAX: usize = 200;
 /// Inputs never stored: file bodies, edits, scripts, prompts. Only the call's shape (path, pattern, skill) is.
 const BODY_KEYS: [&str; 10] = [
@@ -99,7 +102,7 @@ fn code_mode_noise(tid: &str, text: &str) -> bool {
 /// Claude Code's re-read guard: reading a file (or a task's output file) again with the same size and mtime answers an
 /// error row whose first line says so, under any tool id (Read, Edit's read, a Code Mode read). Nothing failed — the
 /// model already holds that copy — so it is no event. Deliberately unlike learn.py: on 2026-12-10..17 these rows were
-/// 1,071 of 7,741 error events and became six lessons about a non-failure (README "learn loop").
+/// 1,071 of 7,741 error events and became six lessons about a non-failure (docs/design.ko.md "learn loop").
 fn reread_notice(text: &str) -> bool {
     text.lines()
         .next()
@@ -300,15 +303,60 @@ pub fn walk_days(
     days: &BTreeSet<String>,
 ) -> std::io::Result<(Vec<Event>, bool)> {
     let scan = source.sessions(days)?;
-    let mut events = Vec::new();
-    for session in &scan.sessions {
-        let mut walk = SessionWalk::new(&session.id, &session.project, days);
-        for row in session.rows() {
-            walk.feed(&row);
+    // Transcripts are walked in parallel, each by one worker; the results go back in listing order, so the events
+    // and their order are the same as one walk after another.
+    let n = scan.sessions.len();
+    let workers = std::thread::available_parallelism()
+        .map_or(1, |w| w.get())
+        .clamp(1, MAX_WORKERS)
+        .min(n.max(1));
+    let next = AtomicUsize::new(0);
+    let slots: Vec<OnceLock<Option<Vec<Event>>>> = (0..n).map(|_| OnceLock::new()).collect();
+    std::thread::scope(|s| {
+        for _ in 0..workers {
+            s.spawn(|| {
+                loop {
+                    let i = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(pending) = scan.sessions.get(i) else {
+                        break;
+                    };
+                    let _ = slots[i].set(walk_one(pending, days));
+                }
+            });
         }
-        events.extend(walk.out);
+    });
+    let mut events = Vec::new();
+    let mut complete = scan.complete;
+    for slot in slots {
+        match slot.into_inner().expect("every transcript is walked") {
+            Some(out) => events.extend(out),
+            None => complete = false,
+        }
     }
-    Ok((events, scan.complete))
+    Ok((events, complete))
+}
+
+/// One transcript's events; None when it could not be read (reported once, its partial events dropped).
+fn walk_one(pending: &Pending, days: &BTreeSet<String>) -> Option<Vec<Event>> {
+    let unreadable = |e: std::io::Error| {
+        err(&format!(
+            "unreadable {} ({})",
+            pending.path.display(),
+            os_message(&e)
+        ));
+        None
+    };
+    let mut session = match pending.open() {
+        Ok(None) => return Some(Vec::new()),
+        Ok(Some(s)) => s,
+        Err(e) => return unreadable(e),
+    };
+    let (id, project) = (session.id.clone(), session.project.clone());
+    let mut walk = SessionWalk::new(&id, &project, days);
+    match session.each_row(|row| walk.feed(row)) {
+        Ok(()) => Some(walk.out),
+        Err(e) => unreadable(e),
+    }
 }
 
 /// `[today - k days for k in range(n, 0, -1)]`: the finished days, oldest first, today excluded.
@@ -337,7 +385,7 @@ pub fn run(
     n: i64,
     rebuild: bool,
 ) -> Result<Option<Report>, Box<dyn std::error::Error>> {
-    if !runner_ok(&cfg.lane_runner) {
+    if !runner_ok(cfg.lane_runner.as_deref()) {
         return Ok(None);
     }
     let days = finished_days(today, n)?;
@@ -418,7 +466,55 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    // Expected values: python3 learn.call_context / SessionWalk (agent-config 83eeea20) on the same rows.
+    /// A source with one good transcript and one that opens but fails on the first read (a directory handle).
+    struct Failing(std::path::PathBuf, std::path::PathBuf);
+
+    impl TranscriptSource for Failing {
+        fn sessions(&self, _: &BTreeSet<String>) -> std::io::Result<crate::source::Scan> {
+            let open = |path: &std::path::Path| {
+                let file = std::fs::File::open(path)?;
+                Ok(Some(crate::source::Session::file(
+                    "s".into(),
+                    "p".into(),
+                    file,
+                )))
+            };
+            Ok(crate::source::Scan {
+                sessions: vec![
+                    Pending::new(self.0.clone(), Box::new(open)),
+                    Pending::new(self.1.clone(), Box::new(open)),
+                ],
+                complete: true,
+            })
+        }
+    }
+
+    #[test]
+    fn a_transcript_failing_mid_read_gives_no_events_and_keeps_the_day_open() {
+        let dir = std::env::temp_dir().join(format!("sutdol-midread-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("broken.jsonl")).unwrap();
+        let good = dir.join("good.jsonl");
+        let call = json!({"type": "assistant", "timestamp": "2026-11-07T01:00:00Z", "uuid": "a1", "message": {"content": [
+            {"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "gh pr list"}}]}});
+        let result = json!({"type": "user", "timestamp": "2026-11-07T01:00:01Z", "uuid": "u1", "message": {"content": [
+            {"type": "tool_result", "tool_use_id": "t1", "is_error": true, "content": "Exit code 1\nboom"}]}});
+        std::fs::write(&good, format!("{call}\n{result}\n")).unwrap();
+        let days: BTreeSet<String> = ["2026-11-07".to_string()].into();
+        let (alone, ok) = walk_days(&Failing(good.clone(), good.clone()), &days).unwrap();
+        assert!(ok);
+        assert!(!alone.is_empty(), "the good transcript gives an event");
+        let (events, complete) =
+            walk_days(&Failing(good, dir.join("broken.jsonl")), &days).unwrap();
+        assert!(!complete, "a failed read keeps the day open");
+        assert_eq!(
+            events.len(),
+            alone.len() / 2,
+            "only the good transcript's events"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    // Expected values: python3 learn.call_context / SessionWalk (Python reference learn.py @ 83eeea20) on the same rows.
     #[test]
     fn call_context_shapes() {
         let bash = json!({"name": "Bash", "input": {"command": "rtk  gh pr view\n12 --token=abc API_KEY=zz"}});

@@ -8,11 +8,14 @@
 //! `response_item` rows (developer prompts, injected context, duplicates) never become human turns. A malformed row
 //! is skipped. The session id is `codex-<file stem>`; the project comes from the first `session_meta` cwd.
 
-use super::{Scan, TranscriptSource, err, jsonl_files, os_message, project_of, read_sessions};
+use super::{
+    Scan, TranscriptSource, each_line, err, jsonl_files, os_message, project_of, read_sessions,
+};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
+use std::fs;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub struct Codex {
     root: PathBuf,
@@ -75,13 +78,19 @@ fn human_row(ts: &str, uuid: String, text: String, headless: bool) -> Value {
     }
 }
 
+/// A `codex exec` rollout: its first `session_meta` row names the exec originator or source.
+fn headless_meta(row: &Value) -> bool {
+    row["payload"]["originator"] == "codex_exec" || row["payload"]["source"] == "exec"
+}
+
+/// The whole-text form of the headless check; `translate_file` streams the same rule. Kept as the reference the
+/// equivalence test compares against.
+#[cfg(test)]
 fn headless_session(raw: &str) -> bool {
     raw.lines()
         .filter_map(|line| serde_json::from_str::<Value>(line).ok())
         .find(|row| row["type"] == "session_meta")
-        .is_some_and(|row| {
-            row["payload"]["originator"] == "codex_exec" || row["payload"]["source"] == "exec"
-        })
+        .is_some_and(|row| headless_meta(&row))
 }
 
 fn agent_row(ts: &str, uuid: String, text: String) -> Value {
@@ -112,42 +121,94 @@ fn command_rows(ts: &str, item: &Value, out: &mut Vec<Value>) -> Option<()> {
     Some(())
 }
 
-/// Raw rollout text -> (project, Claude Code shaped rows, one JSON object per line).
+/// Raw rollout text -> (project, Claude Code shaped rows, one JSON object per line). The reference for
+/// `translate_file`, which must give the same pair for the same bytes.
+#[cfg(test)]
 fn translate(raw: &str) -> (String, String) {
-    let mut project: Option<String> = None;
-    let mut rows: Vec<Value> = Vec::new();
-    let mut text = String::new();
-    let headless = headless_session(raw);
-    // Pair duplicate representations only within one turn, in either order.
-    let mut last_user: Option<(bool, String)> = None;
-    for (n, line) in raw.split('\n').enumerate() {
+    let mut t = Translate::new(headless_session(raw));
+    raw.split('\n')
+        .enumerate()
+        .for_each(|(n, line)| t.line(n, line));
+    t.finish()
+}
+
+/// `translate` over a rollout file read twice a line at a time (headless first, then the rows), so a big rollout is
+/// never held whole.
+fn translate_file(path: &Path) -> io::Result<(String, String)> {
+    let mut headless = false;
+    each_line(
+        fs::File::open(path)?,
+        false,
+        |line| match serde_json::from_str::<Value>(line) {
+            Ok(row) if row["type"] == "session_meta" => {
+                headless = headless_meta(&row);
+                false
+            }
+            _ => true,
+        },
+    )?;
+    let mut t = Translate::new(headless);
+    let mut n = 0;
+    each_line(fs::File::open(path)?, false, |line| {
+        t.line(n, line);
+        n += 1;
+        true
+    })?;
+    Ok(t.finish())
+}
+
+/// The translation state across lines: the project from the first `session_meta` cwd and the last user turn, which
+/// pairs the old and new representation of one typed message.
+struct Translate {
+    headless: bool,
+    project: Option<String>,
+    last_user: Option<(bool, String)>,
+    rows: Vec<Value>,
+    text: String,
+}
+
+impl Translate {
+    fn new(headless: bool) -> Translate {
+        Translate {
+            headless,
+            project: None,
+            last_user: None,
+            rows: Vec::new(),
+            text: String::new(),
+        }
+    }
+
+    /// Line `n` (0-based, `\n`-split) of the rollout.
+    fn line(&mut self, n: usize, line: &str) {
+        let headless = self.headless;
         let Ok(row) = serde_json::from_str::<Value>(line) else {
-            continue;
+            return;
         };
         let (Some(ts), Some(payload)) = (
             row.get("timestamp").and_then(Value::as_str),
             row.get("payload"),
         ) else {
-            continue;
+            return;
         };
         let uuid = format!("codex-row-{n}");
+        let rows = &mut self.rows;
         match row.get("type").and_then(Value::as_str) {
             Some("session_meta") => {
-                if project.is_none()
+                if self.project.is_none()
                     && let Some(cwd) = payload.get("cwd").and_then(Value::as_str)
                 {
-                    project = Some(project_of(cwd));
+                    self.project = Some(project_of(cwd));
                 }
             }
             Some("event_msg") => {
                 let kind = payload.get("type").and_then(Value::as_str);
                 if kind == Some("item_completed") {
                     let Some(item) = payload.get("item") else {
-                        continue;
+                        return;
                     };
                     match item.get("type").and_then(Value::as_str) {
                         Some("CommandExecution") => {
-                            command_rows(ts, item, &mut rows);
+                            command_rows(ts, item, rows);
                         }
                         Some("UserMessage") => rows
                             .extend(message_text(item).map(|t| human_row(ts, uuid, t, headless))),
@@ -164,25 +225,29 @@ fn translate(raw: &str) -> (String, String) {
             }
             _ => {}
         }
-        for r in rows.drain(..) {
+        for r in self.rows.drain(..) {
             if r["type"] == "user"
                 && let Some(msg) = r["message"]["content"].as_str()
             {
                 let legacy = payload["type"] == "user_message";
-                if last_user
+                if self
+                    .last_user
                     .take()
                     .is_some_and(|(old, t)| old != legacy && t == msg)
                 {
                     continue;
                 }
-                last_user = Some((legacy, msg.into()));
+                self.last_user = Some((legacy, msg.into()));
             } else {
-                last_user = None;
+                self.last_user = None;
             }
-            text.push_str(&format!("{r}\n"));
+            self.text.push_str(&format!("{r}\n"));
         }
     }
-    (project.unwrap_or_default(), text)
+
+    fn finish(self) -> (String, String) {
+        (self.project.unwrap_or_default(), self.text)
+    }
 }
 
 impl TranscriptSource for Codex {
@@ -215,7 +280,59 @@ impl TranscriptSource for Codex {
         }
         let mut files = Vec::new();
         jsonl_files(&self.root, true, &mut files, &mut scan.complete);
-        read_sessions(files, days, "codex", translate, self.max_bytes, &mut scan);
+        read_sessions(
+            files,
+            days,
+            "codex",
+            translate_file,
+            self.max_bytes,
+            &mut scan,
+        );
         Ok(scan)
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Property: the streamed file translation equals the whole-text one for any mix of rollout rows (interactive and
+    /// exec meta, commands, both message shapes, duplicates), \r\n, broken UTF-8 and a cut last line.
+    #[test]
+    fn translate_file_equals_translate() {
+        let parts: [&[u8]; 12] = [
+            br#"{"timestamp":"2026-11-07T01:00:00Z","type":"session_meta","payload":{"cwd":"/Users/x/workspace/alpha"}}"#,
+            br#"{"timestamp":"2026-11-07T01:00:00Z","type":"session_meta","payload":{"cwd":"/w/b","originator":"codex_exec"}}"#,
+            br#"{"timestamp":"2026-11-07T01:00:01Z","type":"event_msg","payload":{"type":"item_completed","item":{"type":"CommandExecution","id":"c1","command":["bash","-lc","gh pr list"],"exit_code":1,"aggregated_output":"boom"}}}"#,
+            br#"{"timestamp":"2026-11-07T01:00:02Z","type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","content":[{"text":"no, use rg"}]}}}"#,
+            br#"{"timestamp":"2026-11-07T01:00:02Z","type":"event_msg","payload":{"type":"user_message","message":"no, use rg"}}"#,
+            br#"{"timestamp":"2026-11-07T01:00:03Z","type":"event_msg","payload":{"type":"agent_message","message":"ok \xed\x95\x9c"}}"#,
+            b"{\"timestamp\":\"t\",\"type\":\"event_msg\",\"payload\":{\"type\":\"user_message\",\"message\":\"\xed\x95\"}}",
+            b"\n",
+            b"\n",
+            b"\r\n",
+            b"\xed",
+            b"{\"timestamp\":",
+        ];
+        let dir = std::env::temp_dir().join(format!("sutdol-codex-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("rollout.jsonl");
+        let mut seed: u64 = 0xc0de;
+        for case in 0..400 {
+            let mut bytes = Vec::new();
+            for _ in 0..(case % 19) {
+                seed = seed
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                bytes.extend_from_slice(parts[(seed >> 33) as usize % parts.len()]);
+            }
+            fs::write(&path, &bytes).unwrap();
+            let want = translate(&String::from_utf8_lossy(&bytes));
+            assert_eq!(
+                translate_file(&path).unwrap(),
+                want,
+                "case {case}: {bytes:?}"
+            );
+        }
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

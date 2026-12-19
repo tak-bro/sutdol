@@ -1,0 +1,19 @@
+# sutdol
+
+> sutdol is a self-improving memory for AI coding agents (Claude Code, Codex CLI, pi). It reads local agent transcripts, turns repeated mistakes and human corrections into one-line lessons, shows each lesson to a treat group of sessions and hides it from a holdout group, and keeps only lessons that a one-sided A/B test shows reduce the mistake. One Rust binary, SQLite state, Apache-2.0.
+
+## Docs
+
+- [README](README.md): what sutdol does, quickstart, how it works, benchmark, configuration, FAQ
+- [README (Korean)](README.ko.md): the same introduction in Korean, plus state files, troubleshooting and settings
+- [Design notes (Korean)](docs/design.ko.md): the learn loop, the memory layer, agent sources and the parity harness against the Python reference
+- [CONTRIBUTING](CONTRIBUTING.md): build, test and parity checks for contributors
+- [SECURITY](SECURITY.md): how to report a vulnerability, what data sutdol stores
+
+## Commands
+
+- `sutdol init`: print hook settings for Claude Code and Codex and a daily schedule
+- `sutdol doctor`: check prerequisites, one ok/warn/fail line each
+- `sutdol run`: retain, consolidate and judge once
+- `sutdol hook [--codex]`: the recall hook that shows or holds out lessons
+- `sutdol status`: counts and lessons under test

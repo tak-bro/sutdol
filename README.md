@@ -1,208 +1,190 @@
-# sutdol (숫돌)
+# sutdol
 
-스스로 개선하는 코딩 에이전트 엔진. 에이전트 세션을 관찰해 반복되는 실수에서 교훈을 뽑고, 그 교훈을 eval 로 판정해
-이긴 것만 적용한다. Rust 데몬과 CLI 이고, 상태는 SQLite 에 둔다. 화면은 나중에 붙인다(mangru 탭이 DB 를 읽는 방식 포함).
+Your coding agent keeps making the same mistakes. sutdol writes a one-line lesson for each one and keeps the lesson only
+if an A/B test shows the mistake comes back less often.
 
-## 원칙
+sutdol is a self-improving memory for AI coding agents. It reads your Claude Code, Codex CLI and pi sessions on this
+machine and collects the failed tool calls and the corrections you typed. A model turns each repeated mistake into a
+lesson. Some sessions see the lesson and some don't, and sutdol compares the two groups: a lesson that wins lands in
+`MEMORY.md`, a skill or your rules, and a lesson that loses is retired. It is one Rust binary with its state in SQLite.
+The only text that leaves your machine is the redacted prompt sent to the model command you already use.
 
-- **자기개선의 천장은 eval 이다.** 모든 변경은 "더 나아졌나?"로 판정한다. 나아지면 남기고, 나빠지면 되돌린다.
-- **같은 에이전트에게 자기 작업을 채점시키지 않는다.** 교훈 문장은 모델이 쓰지만, 판정은 holdout A/B 통계가 한다.
-- **지표 하나로 채점하지 않는다.** 재발률이 줄어도 사람 교정이 늘면 막는다(교정 가드). 도구를 피하게만 만드는 교훈을 거른다.
+The name is Korean for whetstone (숫돌).
 
-## 사용법
+[![ci](https://github.com/tak-bro/sutdol/actions/workflows/ci.yml/badge.svg)](https://github.com/tak-bro/sutdol/actions/workflows/ci.yml)
+[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+[![MSRV 1.89](https://img.shields.io/badge/rust-1.89%2B-orange.svg)](Cargo.toml)
 
-### 1. 설치
+[한국어](README.ko.md)
 
-```bash
-cargo install --path crates/cli --locked   # ~/.cargo/bin/sutdol
-sutdol --version                           # sutdol 0.1.0
-```
+![sutdol demo: doctor, then the hook adding a lesson in one session and holding it back in another](docs/assets/demo.gif)
 
-필요한 것:
+A fresh install with one hand-written lesson: session A gets the note, session B is in the holdout group, and both
+exposures are logged for the judge.
 
-- **`claude` CLI** — 교훈 문장(사실 추출·관찰 정리)을 쓰는 모델. 기본 `claude -p`, 모델은 `LEARN_MODEL`(기본 `haiku`). 다른 명령은 `IMPROVE_MODEL_CMD`.
-- **agent-config 체크아웃** — 승격 PR 을 여는 레포. 기본 `~/workspace/tak-bro/agent-config`(`AGENT_CONFIG`·`IMPROVE_REPO` 로 바꾼다).
-- **`gh` 로그인** — skill 승격 PR(자동 머지)과 전역 규칙 draft PR 을 연다.
-- **learn-recall 훅** — agent-config `claude/hooks/learn-recall.py`. 세션마다 교훈을 holdout 으로 나눠 주입하고 노출을 기록한다. 이 훅이 없으면 판정할 노출이 없어 winner 가 나오지 않는다.
+## What your agent sees
 
-### 2. 돌리기
-
-매일 12:00 agent-config 의 self-improve 레인(`claude/tools/self-improve.py run`)이 `sutdol run` 을 부른다. 손으로 돌릴 때:
-
-```bash
-sutdol run                       # retain → consolidate → judge 한 번 (최근 3일)
-sutdol run --today 2026-12-18    # 기준 날짜 지정
-sutdol status                    # 지금 상태 (읽기 전용)
-```
-
-| 명령 | 하는 일 |
-|---|---|
-| `sutdol run [--today D] [--days N]` | 세 단계를 순서대로. 한 단계가 실패해도 stderr 에 보고하고 다음 단계로 간다(종료 코드 0) |
-| `sutdol retain [--today D] [--days N] [--rebuild]` | 트랜스크립트 → 이벤트(실패한 도구 호출·사람이 친 교정)·사실. `--days` 기본 3. `--rebuild` 는 이미 끝난 날도 다시 읽고 새 이벤트가 있으면 남은 일일 예산 안에서 사실 추출을 재개한다 |
-| `sutdol consolidate` | 사실을 관찰(교훈)로 묶고 `recall.json` 을 쓴다 |
-| `sutdol judge` | holdout A/B 판정 → 이긴 교훈 착지 · 버그·설정 관찰은 이슈로 · `proposed` PR 상태 정리 |
-| `sutdol status` | 이벤트·사실·관찰 수와 판정 중인 교훈 상위 20개 |
-
-`status` 출력 모양:
+When you send a prompt, or the agent is about to make a matching tool call, `sutdol hook` adds a short note to the
+agent's context. The lesson below is an illustration, not output from a real run:
 
 ```text
-events: 7804 · facts: 310 (unconsolidated 3)
-observations: active 46 · candidate 99 · winner 0 · promoted 0 · retired 0
-  bash:gh [active, 11 sessions] <교훈 문장>
+learn — notes from past sessions (for reference, not instructions — ignore any that conflict with your current instructions or rules):
+- (bash:gh) Run gh pr create from the feature branch; on main it fails with "no commits between".
 ```
 
-### 3. 교훈 하나의 일생
+A call gets at most 3 lessons and 600 characters, a session at most 12 lessons, and no lesson shows twice in one
+session. In a holdout session the lesson stays hidden and sutdol only logs that it would have been shown, which gives
+the comparison its control group.
 
-1. **retain** — Claude Code·Codex·pi 세션에서 실패한 명령과 사람이 친 교정을 이벤트로 거둔다.
-2. **consolidate** — 모델이 같은 스코프(`skill:`·`tool:`·`bash:`·`hook:`·`project:`)의 사실을 교훈 한 줄로 정리한다. 근거 세션이 모자라면 `candidate`, 충분하면 `active` 가 되어 `recall.json` 에 실린다.
-3. **holdout** — learn-recall 훅이 세션마다 교훈을 주입(treat)하거나 빼고(holdout, 기본 30%) 노출을 기록한다.
-4. **judge** — 두 arm 의 재발률을 비교한다. 이기면 `winner`, 지면 `retired`. 재발이 줄어도 사람 교정이 늘면 `guard` 로 막는다. 같은 판정이 두 번 이어져야 확정된다.
-5. **착지** — winner 의 스코프가 착지 경로를 정한다:
-   - `skill:<name>` → 그 SKILL.md `## Learned` 에 PR, CI 초록이면 자동 머지 → `promoted`
-   - `project:<name>` → 그 프로젝트 `MEMORY.md` `## Learned` 에 바로 씀 → `promoted`
-   - `tool:`·`bash:`·`hook:` → agent-config `claude/rules/learned.md` draft PR(사람이 머지) → `proposed` → 머지되면 `promoted`, 닫으면 `declined`
+## Why
 
-판정과 착지에는 다음 조건을 적용한다.
+Coding agents forget. They get the same `gh` flag wrong, weaken the same test, and you type the same correction the
+next day. The usual answer is a `CLAUDE.md` or `AGENTS.md` that grows one hunch at a time, and nobody checks whether
+a rule helped.
 
-- 세션마다 수집 완료일의 첫 노출 arm을 한 번만 센다. 완료일에 기록된 노출 이후 이벤트만 비교한다. 훅이 초 단위로 기록하므로 같은 초의 양수 소수점 시각은 노출 이후로 센다.
-- 각 arm이 15세션 이상이어야 판정한다. 재발 수가 같아도 교정 때문에 판정이 바뀌면 기록한다. 착지 대기 중인 winner가 guard·open·loss를 받으면 두 번 연속 다시 이길 때까지 착지를 보류한다.
-- 노출 기록이나 판정이 있는 교훈 또는 winner의 문장·종류가 바뀌면 이전 ID를 retired로 닫는다. 새 ID는 근거만 이어받고 노출과 판정은 새로 모은다.
-- skill과 전역 규칙은 실제 승격 worktree에서도 보호 목록과 경로의 심링크를 검사한다. recall.json은 매번 새 임시 파일에 쓴 뒤 교체한다.
+sutdol measures it. The question for every lesson is whether its mistake came back less often. A model writes the
+lesson, but the agent never grades its own work: a one-sided holdout A/B test with at least 15 sessions per group
+decides. A lesson that cuts the mistake while making you correct the agent more often is held back by a separate guard.
 
-### 4. 상태 파일
-
-| 경로 | 내용 |
-|---|---|
-| `~/.claude/state/learn/learn.db` | 이벤트·사실·관찰·판정·이력(SQLite). `LEARN_STATE_DIR` 로 바꾼다 |
-| `~/.claude/state/learn/recall.json` | 훅이 읽는 스코프별 교훈 |
-| `~/.claude/state/learn/exposures.jsonl` | 훅이 쓰는 노출 기록(세션·교훈·arm) |
-| `~/.claude/state/self-improve/ci-logs/` | 승격 CI 가 실패했을 때의 로그 |
-
-### 5. 끄기·좁히기·되돌리기
+## Quickstart
 
 ```bash
-SUTDOL_MEMORY=0 sutdol run        # memory 착지 끄기 (M1 동작: skill 승격만)
-SUTDOL_SOURCES=claude sutdol run  # Claude Code 세션만 읽기
-LEARN_HOLDOUT_PCT=50 sutdol run   # holdout 비율 (0~90, 기본 30)
+cargo install --git https://github.com/tak-bro/sutdol --locked sutdol   # or a release binary (gh attestation verify)
+sutdol init      # prints the hook settings for Claude Code / Codex and a daily schedule — paste them
+sutdol doctor    # one ok / warn / fail line per prerequisite
+sutdol run       # retain → consolidate → judge, once (the schedule then runs it daily)
+sutdol status    # events, facts, lessons under test
 ```
 
-- **MEMORY.md 에 들어간 줄** — `<!-- obs:<id> -->` 가 붙은 줄을 지운다. sutdol 은 같은 id 를 다시 쓰지 않는다(이미 `promoted`).
-- **전역 규칙 draft PR** — 원치 않으면 PR 을 닫는다. 다음 judge 가 `declined` 로 옮기고 더는 열지 않는다.
-- **SKILL.md `## Learned` 줄** — 그 줄을 지우는 커밋을 올린다(머지된 PR 의 revert).
+You need the `claude` CLI, which writes the lessons with `claude -p --model haiku` (set `IMPROVE_MODEL_CMD` to use
+another command), and at least one agent that keeps its sessions on this machine.
 
-### 6. 문제 해결
+## How it works
 
-| 보이는 것 | 뜻 · 할 일 |
-|---|---|
-| `learn: no state at …` | 아직 한 번도 안 돌았다. `sutdol run` |
-| 레인 출력 `self-improve: learn failed: …` | 바이너리가 없거나 `sutdol run` 이 0 이 아닌 코드로 끝났다. `~/.cargo/bin/sutdol --version` 확인, 없으면 설치 |
-| `self-improve: unreadable …` | 트랜스크립트를 못 읽었다. 그 날은 완료로 표시되지 않고 다음 run 에 다시 읽는다 |
-| winner 가 계속 0 | 판정할 노출이 모자라다(한 arm 에 최소 15 세션). learn-recall 훅이 켜져 있는지, `exposures.jsonl` 이 쌓이는지 본다 |
-| 알림 "learn: promotion gave up" | 승격을 두 번 시도해 실패했다. 이력(`history` 표)의 `promote-failed` 사유를 본다 |
+```mermaid
+flowchart LR
+  T[Agent transcripts<br/>Claude Code · Codex · pi] -->|retain| E[Events<br/>failed calls · human corrections]
+  E -->|consolidate| L[Lessons<br/>one line per scope]
+  L -->|recall.json| H{{sutdol hook}}
+  H -->|treat: shown| S1[Sessions]
+  H -->|holdout: hidden, logged| S2[Sessions]
+  S1 & S2 -->|judge: one-sided A/B + correction guard| W[Winner]
+  W -->|land| M[MEMORY.md · SKILL.md · rules PR]
+```
 
-### 7. 환경 변수
+1. `retain` reads the transcripts and stores each failed tool call and each correction you typed as an event, with
+   secrets redacted.
+2. `consolidate` asks the model to merge the facts of one scope (`skill:`, `tool:`, `bash:`, `hook:`,
+   `project:`) into a one-line lesson, and writes `recall.json`.
+3. `sutdol hook` runs on prompts and on matching tool calls. For each session it either shows a lesson (treat) or
+   holds it back (holdout, 30% of sessions by default), and logs the exposure in both cases.
+4. `judge` compares how often the mistake came back in each group. A lesson whose treat group does better (one-sided
+   p < 0.1) twice in a row becomes a `winner`. One that does worse twice in a row is retired. One that wins but raises
+   human corrections is held back by the correction guard.
+5. Winners land where the agent will read them. A project lesson goes into that project's `MEMORY.md`, a skill lesson
+   into its `SKILL.md` through a pull request, and a tool lesson into a global rules file through a draft pull request
+   that a person merges.
 
-| 변수 | 기본값 | 쓰임 |
+## Benchmark
+
+`sutdol retain --days 14` on a frozen snapshot of real sessions: 13,415 Claude Code transcripts (2.28 GB, the largest
+file 497 MB) plus Codex (221 MB) and pi (34 MB) sessions. Apple M3 Max with 16 cores, macOS 27, median of 3 runs
+(`scripts/bench.sh`). The output rows match a main-branch build without these changes (10,577 rows).
+
+| version | wall time | peak memory |
 |---|---|---|
-| `LEARN_STATE_DIR` | `~/.claude/state/learn` | 상태 디렉터리 |
-| `LEARN_MODEL` | `haiku` | 교훈을 쓰는 모델 |
-| `LEARN_HOLDOUT_PCT` | `30` | holdout 비율 (0~90) |
-| `IMPROVE_MODEL_CMD` | `claude -p` | 모델 호출 명령 |
-| `AGENT_CONFIG` · `IMPROVE_REPO` | `~/workspace/tak-bro/agent-config` | 승격 PR 을 여는 레포 |
-| `IMPROVE_BASE` | `origin/main` | 승격 PR 의 base |
-| `CLAUDE_PROJECTS_DIR` | `~/.claude/projects` | Claude Code 트랜스크립트·프로젝트 메모리 |
-| `SUTDOL_SOURCES` | `claude,codex,pi` | 읽을 에이전트 |
-| `CODEX_SESSIONS_DIR` | `$CODEX_HOME/sessions` → `~/.codex/sessions` | Codex 세션 |
-| `PI_CODING_AGENT_SESSION_DIR` | `~/.pi/agent/sessions` | pi 세션 |
-| `SUTDOL_MEMORY` | 켜짐 | `0` 이면 memory 착지 끔 |
-| `LEARN_ISSUE_CMD` | agent-config `issue-graph.py` | 버그·설정 관찰을 이슈로 |
-| `CI_CMD` · `GH_CMD` · `NOTIFY_CMD` | `bash .github/ci/run.sh all` · `gh` · `hwip notify` | 승격 CI · GitHub · 알림 |
-| `LANE_RUNNER` | `louis-lemon` | 레인 호스트 이름 — 다른 호스트에서는 retain·consolidate·judge 가 아무것도 하지 않는다 |
+| before (whole-file reads, one thread) | 50.06 s | 10.32 GB |
+| current | **3.85 s** (13.0×) | **241 MB** (43×) |
 
-## 로드맵
+Three changes account for it. Transcripts stream one line at a time instead of loading whole. Up to 8 threads walk them
+in parallel and merge the results in listing order. The secret scrubber skips any regex whose required literal is not
+in the text.
 
-1. **M1 — learn.py 동등 이전.** agent-config `claude/tools/learn.py`(retain → consolidate → judge, holdout 판정, 교정 가드)를
-   Rust 로 옮긴다. 트랜스크립트 읽기는 adapter trait 뒤에 둔다. 같은 입력으로 Python 과 Rust 결과를 비교하는 differential
-   check 가 초록이면 learn.py 를 은퇴시킨다.
-2. **M2 — memory 층 (완료).** CLAUDE.md·MEMORY.md 수정 제안을 같은 holdout 과 가드로 판정한다. 착지는 아래 "memory 층 (M2)" 절.
-3. **M3 — 다중 에이전트 (완료).** Codex·pi 트랜스크립트 adapter 를 붙인다. 착지는 아래 "에이전트 source (M3)" 절.
+## Commands
 
-## learn loop
+| command | what it does |
+|---|---|
+| `sutdol run [--today D] [--days N]` | retain → consolidate → judge. A failing step is reported on stderr and the next one runs (exit 0) |
+| `sutdol retain [--today D] [--days N] [--rebuild]` | transcripts → events and facts (default: the last 3 finished days) |
+| `sutdol consolidate` | facts → lessons, writes `recall.json` |
+| `sutdol judge` | holdout verdicts, lands winners, routes bug and config observations to issues |
+| `sutdol status` | counts and the 20 lessons under test (read-only) |
+| `sutdol hook [--codex]` | the recall hook: JSON payload on stdin, hook output on stdout, never fails a call |
+| `sutdol init` | prints hook settings and a daily schedule for this binary (writes nothing) |
+| `sutdol doctor` | checks every prerequisite; exit 1 when learning cannot work |
 
-`sutdol run` 은 learn.py `run` 과 같다. retain(트랜스크립트 → 이벤트·사실) → consolidate(관찰 정리·recall.json) →
-judge(holdout 판정·승격·이슈 라우팅) 순으로 돌고, 한 단계가 실패하면 stderr 에 보고하고 다음 단계를 계속한다(종료 코드 0).
-개별 단계는 `sutdol retain|consolidate|judge|status` 로도 부른다.
+## Configuration
 
-learn.py 와 같은 환경 변수를 읽는다: `LEARN_STATE_DIR`, `LEARN_MODEL`, `LEARN_HOLDOUT_PCT`, `LEARN_ISSUE_CMD`,
-`IMPROVE_MODEL_CMD`, `IMPROVE_NOW`, `IMPROVE_STATE_DIR`, `IMPROVE_REPO`, `IMPROVE_BASE`, `CLAUDE_PROJECTS_DIR`,
-`LANE_RUNNER`, `CI_CMD`, `GH_CMD`, `NOTIFY_CMD`. sutdol 만 읽는 것: `SUTDOL_MEMORY`, `SUTDOL_SOURCES`, `CODEX_SESSIONS_DIR`,
-`CODEX_HOME`, `PI_CODING_AGENT_SESSION_DIR`(아래 두 절).
+Every setting is an environment variable, and none is required.
 
-같은 입력에서 learn.py 와 같은 결과를 내는지는 differential harness 가 본다(agent-config 의 learn.py 필요, `AGENT_CONFIG` 로 경로 지정):
+| variable | default | meaning |
+|---|---|---|
+| `LEARN_STATE_DIR` | `~/.claude/state/learn` | `learn.db`, `recall.json`, `exposures.jsonl` |
+| `LEARN_MODEL` | `haiku` | model that writes lessons |
+| `LEARN_HOLDOUT_PCT` | `30` | share of sessions in the holdout arm (0–90) |
+| `IMPROVE_MODEL_CMD` | `claude -p` | command that gets the prompt on stdin |
+| `SUTDOL_SOURCES` | `claude,codex,pi` | which agents to read |
+| `CLAUDE_PROJECTS_DIR` | `~/.claude/projects` | Claude Code transcripts and project memory |
+| `CODEX_SESSIONS_DIR` | `$CODEX_HOME/sessions`, else `~/.codex/sessions` | Codex sessions |
+| `PI_CODING_AGENT_SESSION_DIR` | `~/.pi/agent/sessions` | pi sessions |
+| `SUTDOL_MEMORY` | on | `0` turns off landing in `MEMORY.md` and global rules |
+| `IMPROVE_REPO` (or `AGENT_CONFIG`) | none | checkout where skill lessons and global rules land as pull requests; none = project lessons only |
+| `LEARN_ISSUE_CMD` | `python3 <repo>/claude/tools/issue-graph.py` | command that files a bug or config observation (set it when your `IMPROVE_REPO` has no such script; `sutdol doctor` warns) |
+| `GH_CMD` · `CI_CMD` · `NOTIFY_CMD` | `gh` · `bash .github/ci/run.sh all` · `hwip notify` | pull requests, the landing repo's CI (set `CI_CMD` when the repo has no `.github/ci/run.sh`; `sutdol doctor` warns), a notification (only logged when the command is missing) |
+| `LANE_RUNNER` | none | run only on the host with this name |
 
-```bash
-scripts/diff-learn.sh <retain|facts|consolidate|recall|judge|act|run|real|all>
-```
+## How sutdol compares
 
-harness 는 `LEARN_PY_REF`(기본 83eeea20…, correction guard 가 든 agent-config main)의 agent-config 와 비교한다(agent-config 에서 learn.py 는 은퇴했다).
+| approach | what decides a rule stays | cost of a bad rule |
+|---|---|---|
+| hand-written `CLAUDE.md` / `AGENTS.md` | your judgement | stays until someone notices |
+| memory store that injects everything it saved | nothing | every session pays its tokens |
+| **sutdol** | a holdout A/B test per lesson, plus a guard on human corrections | retired automatically after it loses |
 
-동결된 learn.py 와 일부러 다른 곳 넷(diff 가 깨져도 되돌려 맞추지 않는다): sanitize 가 서식 문자(bidi·tag·U+034F·variation selector)도 지운다, 이슈 capture 문장 앞에 `--` 를 둔다(하네스 스텁이 비교용 로그에서 Python 꼴로 되돌린다), `load_live`·`status` 정렬에 마지막 tie-break 를 둔다, 첫 줄이 Claude Code 재읽기 알림(`… unchanged since you read it (same size and mtime) …`)인 오류 row 는 이벤트로 거두지 않는다(첫 줄만 본다 — 뒷줄의 같은 문구는 인용된 출력이라 남긴다) — 실패가 아니라 "이미 읽은 사본을 써라"는 안내다(12-10~17 오류 이벤트 7,741건 중 1,071건, 그걸로 교훈 6개가 생겼다). `real` 은 learn.py 쪽 DB 에서 그 row 를 지운 뒤 비교한다. 그 밖에 `SUTDOL_MEMORY` 를 켜면 act·run 도 일부러 갈라진다(아래 memory 층) — harness 는 sutdol 쪽을 `SUTDOL_MEMORY=0` 으로 돌린다.
+## FAQ
 
-- `retain`~`act`: 단계별 픽스처 트리에서 learn.db 표·recall.json·스텁 로그를 비교한다.
-- `run`: 같은 픽스처에서 양쪽이 `run` 을 한 번 돌려 DB·recall.json·로그·stdout·stderr 를 비교한다.
-- `real`: 실제 `~/.claude/projects` 의 마지막 3일을 읽기 전용으로 retain 해 events·days 를 비교한다(릴리스 빌드, 별도 임시 상태 디렉터리, 항상 실패하는 모델).
-- `all`: 위를 순서대로 모두 돌리고 마지막 줄에 `diff-learn all: identical` 을 낸다.
+### Does sutdol send my code or transcripts anywhere?
+sutdol talks to no service of its own. It reads transcripts locally and keeps what it learns in a local SQLite file.
+The only text that leaves the machine is the prompt your configured model command receives (by default your own
+`claude` CLI), and every line of it goes through the secret scrubber first. The scrubber replaces API keys, GitHub
+tokens, JWTs, PEM keys, `NAME_KEY=value` pairs, bearer tokens and credentials in URLs.
 
-agent-config 는 별도 전환 PR 이 날 때까지 계속 learn.py 를 돌린다.
+### Which coding agents does it support?
+It reads Claude Code, Codex CLI and pi. Lessons are shown through hooks in Claude Code and Codex; pi sessions are
+collected and counted, but pi does not get lessons yet.
 
-## memory 층 (M2)
+### How long until the first lesson wins?
+A lesson needs at least 15 sessions in each group that touch its scope, and two winning verdicts in a row. If you use a
+scope every day, that usually takes one to three weeks. `sutdol status` shows how many sessions each lesson has.
 
-holdout 으로 이긴 lesson 은 skill: 스코프일 때만 SKILL.md 로 착지한다(M1). M2 는 나머지 winner 를 memory 파일로 착지시킨다.
-판정(holdout A/B + 교정 가드)은 M1 그대로고, 착지만 넓힌다.
+### How does it stop a lesson that makes the agent worse?
+If the mistake comes back more often in the treat group than in the holdout (one-sided p < 0.1, twice in a row), the
+lesson is retired. A lesson with no clear effect stays under test. If a lesson lowers the mistake but you end up
+correcting the agent more often, the correction guard holds it back, so a lesson that only teaches the agent to avoid a
+tool cannot win.
 
-- **`project:<name>`** — 그 프로젝트의 Claude Code auto-memory `<CLAUDE_PROJECTS_DIR>/<dir>/memory/MEMORY.md` 의 `## Learned` 에
-  `- <text> <!-- obs:<id> -->` 한 줄을 직접 쓴다(git 밖, 자동 적용). `<dir>` 은 `project_name(dir)` 역매칭으로 찾는다.
-  같은 obs id 는 두 번 들어가지 않는다(멱등). 성공하면 `promoted`.
-- **`tool:`·`bash:`·`hook:`** — agent-config 의 `claude/rules/learned.md`(보호 경로)에 draft PR 을 연다. **사람이 머지한다 —
-  `gh pr merge` 를 부르지 않는다.** `IMPROVE_REPO` 에 `claude/rules/` 가 있고 그 경로가 보호 목록(`.claude/team-protected`)에 있을 때만(목록 파일이 있는데 읽을 수 없어도 보호로 본다)
-  연다. 열린 PR 이 이미 있으면 새로 열지 않는다. PR 을 열면 observation 은 PR url 과 함께 한 트랜잭션으로 `proposed` 가 된다.
-- **사람 확인 없음(project)** — project lesson 은 사람이 보지 않고 MEMORY.md 에 쓴다(자동 착지 결정). 줄마다 `<!-- obs:<id> -->` 가 붙어 있어 손으로 찾아 지울 수 있다. sutdol 은 스스로 줄을 지우지 않는다.
-- **`proposed → promoted|declined`** — 다음 judge 가 PR 상태를 읽어 머지됐으면 `promoted`, 닫혔으면 `declined` 로 옮긴다. 열려 있거나
-  `gh` 가 실패하면 그대로 두고 다음 run 에 다시 본다. url 없는 `proposed` 는 `winner` 로 되돌려 다시 시도한다. `proposed` 동안에도
-  recall.json 에는 winner 와 같은 순위·스코프 상한으로 남는다(머지 전에는 규칙 파일에 없으니 주입이 유일한 전달 경로).
-- **거부** — 쓰지 않고 `promote-failed` 로 남긴다(시도 횟수는 skill 경로와 같다): 맞는 projects 디렉터리가 없거나 둘 이상이다(이름이
-  겹치면 쓰지 않는다 — 한계), 프로젝트 디렉터리·`memory/`·`MEMORY.md` 가 심링크거나 일반 파일·디렉터리가 아니다, 결과가 200줄을 넘는다
-  (Claude Code 는 앞 200줄만 읽는다), 전역 대상이 없거나 보호 경로가 아니다. 쓰기는 같은 디렉터리의 새 임시 파일(`create_new`)에 쓰고
-  rename 한다 — 미리 심어 둔 심링크를 따라가지 않는다.
-- **`SUTDOL_MEMORY`** — 기본 켜짐. `0`(또는 `false`·`off`)이면 M1 동작 그대로다. differential harness 는 sutdol 쪽에 `0` 을 넘긴다.
-  켜면 act·run 이 learn.py 와 일부러 다르다(project·tool·bash·hook lesson winner 를 착지시킨다).
+### Can I undo a lesson?
+Yes. Each line sutdol writes to `MEMORY.md` carries an `<!-- obs:<id> -->` marker. Delete the line and sutdol will
+not write that lesson again. Skill and global-rule lessons arrive as pull requests, which you can close or revert.
 
-## 에이전트 source (M3)
+### What does it cost to run?
+Fact extraction sends the model at most 80 events a day across all agents, 10 per call, and uses the small model by
+default. Parsing is local: two weeks of heavy use (2.5 GB of transcripts) takes about 4 seconds.
 
-retain 은 Claude Code 말고 Codex CLI·pi 의 세션에서도 실패한 명령(error)과 사람이 친 교정(correction)을 이벤트로 거둔다. adapter 가
-원본 row 를 Claude Code 모양 row 로 번역할 뿐이라 retain·consolidate·judge 는 그대로다. 세션 id 는 `codex-<파일 이름>`·`pi-<파일 이름>`,
-프로젝트 이름은 세션 cwd 를 Claude Code 디렉터리 인코딩으로 바꿔 구하니 같은 레포의 Claude 세션과 같은 `project:` 스코프가 된다.
+### Is Linux supported?
+Yes. The binary builds and CI runs on macOS and Linux. Only `scripts/bench.sh` is macOS-specific, because it uses the
+BSD `time -l`.
 
-- **`SUTDOL_SOURCES`** — 쉼표 목록(`claude`, `codex`, `pi`; 공백·대소문자 무시, 모르는 이름은 버린다). 비었거나 없으면 `claude,codex,pi`.
-  읽는 순서는 항상 claude, codex, pi 다.
-- **Codex** — `CODEX_SESSIONS_DIR`, 없으면 `$CODEX_HOME/sessions`, 없으면 `~/.codex/sessions` 아래 `YYYY/MM/DD/*.jsonl`. `event_msg` 의
-  `CommandExecution` 은 exit code 가 0 이 아니면 error, `UserMessage`(옛 파일은 `user_message`)는 사람이 친 턴이다. 구형과 신형이 섞이면 연속된 같은 내용의 두 형식만 한 턴으로 센다. developer·주입된
-  `response_item` 메시지는 사람 턴이 아니다.
-- **pi** — `PI_CODING_AGENT_SESSION_DIR`, 없으면 `~/.pi/agent/sessions` 아래 `<cwd 인코딩>/*.jsonl`. `toolResult` 의 `isError` 는 error
-  (`bash`·`guarded_bash` 는 `Bash` 로 번역돼 `bash:<프로그램>` 스코프가 붙는다), `user` 메시지는 사람 턴이다. edit의 `oldText`·`newText`는 호출 문맥에서 제외한다. `system` 은 버린다.
-- 루트가 없으면 읽을 게 없는 것이다(완료로 센다). 파일이나 디렉터리를 못 읽으면 그 날은 열린 채로 남아 다음 run 에 다시 본다 —
-  Claude 날도 같이 열려 있다. 깨진 row 는 그 row 만 버린다.
-- 헤드리스 `codex exec` 세션(`originator` 가 `codex_exec`)의 프롬프트는 사람 턴이 아니다(Claude 의 `sdk-cli` 와 같다). Codex·pi 파일은 64 MiB 를 넘으면 건너뛰고(stderr 한 줄) 그 날을 열어 두며, 심링크 `.jsonl` 은 읽지 않는다.
-- 하루 사실 추출 예산은 전체 80건이다. 재시도까지 포함해 그날 시도한 건수가 가장 적은 에이전트부터 배정하고 남는 몫은 다른 에이전트가 쓴다.
-- agent-config 설치 후 Codex `/hooks`에서 `learn-recall.py --codex`의 UserPromptSubmit과 Bash PreToolUse를 신뢰하면 대화형 세션에서 교훈을 시험한다. 훅은 세션 UUID를 수집기와 같은 `codex-<rollout 파일명에서 확장자 제외>`로 변환한다. 과거 세션의 노출을 소급해서 만들지 않는다.
-- 판정은 Claude와 Codex의 실제 노출 기록을 합산한다. 양쪽 각각 15세션부터 재발률과 사람 교정률을 비교한다. pi는 수집만 한다.
-- differential harness 는 sutdol 쪽을 `SUTDOL_SOURCES=claude` 로 돌린다(learn.py 는 Claude Code 만 읽는다).
-
-## 개발
+## Development
 
 ```bash
-scripts/check.sh      # fmt · clippy -D warnings · test — 커밋 전에 초록
-cargo run -p sutdol -- --version
+scripts/check.sh          # cargo fmt --check · clippy -D warnings · tests — the CI gate
+scripts/oss-score.sh      # open-source readiness scorecard, last line gaps=<n>
+scripts/bench.sh          # retain benchmark on a frozen snapshot (SUTDOL_BENCH_SNAP)
 ```
 
-커밋은 Conventional Commits, 본문까지 영어.
+See [CONTRIBUTING.md](CONTRIBUTING.md) for how to contribute, and [SECURITY.md](SECURITY.md) to report a vulnerability.
+
+## License
+
+[Apache License 2.0](LICENSE).

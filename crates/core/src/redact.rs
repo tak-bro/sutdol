@@ -119,22 +119,93 @@ pub fn redact(text: &str) -> String {
     sub_secret(&hide_pem(text, "<secret>"), "<secret>")
 }
 
-/// learn.py `scrub`: `redact` plus NAME_KEY=value, Bearer tokens and URL credentials.
+/// True when a case-insensitive pattern needing one of `words` (lowercase ASCII) cannot match `text`. A text with
+/// any non-ASCII character is never ruled out: Unicode case folding maps a few of them onto ASCII letters (U+212A
+/// KELVIN SIGN folds to k, U+017F LONG S to s).
+fn lacks_any(text: &str, words: &[&str]) -> bool {
+    text.is_ascii() && {
+        let lower = text.to_ascii_lowercase();
+        !words.iter().any(|w| lower.contains(w))
+    }
+}
+
+/// learn.py `scrub`: `redact` plus NAME_KEY=value, Bearer tokens and URL credentials. Each pass is skipped when
+/// the text lacks a literal its pattern requires (the backtracking engine is the costly part of a transcript walk),
+/// which never changes the result.
 pub fn scrub(text: &str) -> String {
-    let text = redact(text);
-    let text = sub(&ENV_SECRET, &text, |c| format!("{}<redacted>", &c[1]));
-    let text = sub(&BEARER, &text, |c| {
-        let g = |a, b| c.get(a).or_else(|| c.get(b)).map_or("", |m| m.as_str());
-        format!("{}{}<redacted>", g(1, 3), g(2, 4))
-    });
-    sub(&URL_CRED, &text, |c| format!("{}<redacted>@", &c[1]))
+    let mut text = redact(text);
+    if text.contains('=') && !lacks_any(&text, &["key", "token", "secret", "pass", "pwd", "auth"]) {
+        text = sub(&ENV_SECRET, &text, |c| format!("{}<redacted>", &c[1]));
+    }
+    if !lacks_any(&text, &["bearer", "token", "basic"]) {
+        text = sub(&BEARER, &text, |c| {
+            let g = |a, b| c.get(a).or_else(|| c.get(b)).map_or("", |m| m.as_str());
+            format!("{}{}<redacted>", g(1, 3), g(2, 4))
+        });
+    }
+    if text.contains("://") && text.contains('@') {
+        text = sub(&URL_CRED, &text, |c| format!("{}<redacted>@", &c[1]));
+    }
+    text
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    // Expected values below are python3 output of SI.redact / learn.scrub on the same input (agent-config 83eeea20).
+    /// `scrub` with every pass run: the reference the prefiltered one must equal.
+    fn scrub_unfiltered(text: &str) -> String {
+        let text = redact(text);
+        let text = sub(&ENV_SECRET, &text, |c| format!("{}<redacted>", &c[1]));
+        let text = sub(&BEARER, &text, |c| {
+            let g = |a, b| c.get(a).or_else(|| c.get(b)).map_or("", |m| m.as_str());
+            format!("{}{}<redacted>", g(1, 3), g(2, 4))
+        });
+        sub(&URL_CRED, &text, |c| format!("{}<redacted>@", &c[1]))
+    }
+
+    /// Property: skipping a pass whose literal is missing never changes the result, Unicode case folding included
+    /// (U+212A folds to k, U+017F to s).
+    #[test]
+    fn prefiltered_scrub_equals_every_pass() {
+        let parts = [
+            "API_KEY=",
+            "\u{212a}EY=",
+            "PA\u{17f}\u{17f}=",
+            "token ",
+            "Bearer ",
+            "bAsIc ",
+            "https://",
+            "u:p@",
+            "@",
+            "=",
+            "abcdefghijklmnopqrstuvwx1",
+            "'q z'",
+            " ",
+            "\n",
+            "sk-",
+            "ghp_",
+            "x",
+            "한",
+        ];
+        let mut seed: u64 = 0x5c1b;
+        for case in 0..3000 {
+            let mut text = String::new();
+            for _ in 0..(case % 13) {
+                seed = seed
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                text.push_str(parts[(seed >> 33) as usize % parts.len()]);
+            }
+            assert_eq!(
+                scrub(&text),
+                scrub_unfiltered(&text),
+                "case {case}: {text:?}"
+            );
+        }
+    }
+
+    // Expected values below are python3 output of SI.redact / learn.scrub on the same input (Python reference learn.py @ 83eeea20).
     #[test]
     fn redact_hides_vendor_keys_and_keeps_lookalikes() {
         for (input, want) in [

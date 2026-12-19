@@ -5,8 +5,11 @@ members = ["crates/core", "crates/cli"]
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-license = "UNLICENSED"
+rust-version = "1.89"
+license = "Apache-2.0"
 publish = false
+repository = "https://github.com/tak-bro/sutdol"
+homepage = "https://github.com/tak-bro/sutdol"
 
 [workspace.dependencies]
 rusqlite = { version = "0.32", features = ["bundled"] }

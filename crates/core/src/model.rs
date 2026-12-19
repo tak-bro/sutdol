@@ -63,7 +63,9 @@ fn call_model(cfg: &Config, prompt: &str, argv: Vec<String>) -> String {
         Some(cmd) => vec!["/bin/sh".into(), "-c".into(), cmd.clone()],
         None => argv,
     };
-    match run_with_timeout(&argv, &cfg.improve_repo, prompt, MODEL_TIMEOUT) {
+    // the landing checkout when there is one (the lane's own), else the state dir: no project instructions get read
+    let cwd = cfg.improve_repo.as_deref().unwrap_or(&cfg.state_dir);
+    match run_with_timeout(&argv, cwd, prompt, MODEL_TIMEOUT) {
         Err(e) => {
             eprintln!("self-improve: model call failed: {e}");
             String::new()

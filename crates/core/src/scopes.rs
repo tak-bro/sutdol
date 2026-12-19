@@ -133,7 +133,7 @@ fn script_of(args: &[&str]) -> String {
 mod tests {
     use super::*;
 
-    // python3 learn-recall.py bash_program / scope (agent-config 83eeea20); the first block is test-learn.py's vectors.
+    // python3 learn-recall.py bash_program / scope (Python reference learn.py @ 83eeea20); the first block is test-learn.py's vectors.
     #[test]
     fn bash_program_vectors() {
         for (cmd, want) in [

@@ -1,6 +1,6 @@
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: sutdol [--version | --help]\n       sutdol retain [--today YYYY-MM-DD] [--days N] [--rebuild]\n       sutdol consolidate | judge | status\n       sutdol run [--today YYYY-MM-DD] [--days N]";
+const USAGE: &str = "usage: sutdol [--version | --help]\n       sutdol retain [--today YYYY-MM-DD] [--days N] [--rebuild]\n       sutdol consolidate | judge | status\n       sutdol run [--today YYYY-MM-DD] [--days N]\n       sutdol hook [--codex]      (an agent hook: JSON payload on stdin)\n       sutdol init | doctor       (what to paste where; what is missing)";
 
 /// learn.py's flags (`--today`, `--days`, `--rebuild`), parsed like its argparse.
 #[derive(Debug, Default, Clone, PartialEq)]
@@ -148,9 +148,61 @@ fn status() -> ExitCode {
     }
 }
 
+/// `sutdol hook [--codex]`: the recall hook. Always exit 0, with the hook's JSON line or nothing on stdout.
+fn hook(args: &[String]) -> ExitCode {
+    use std::io::Read;
+    let cfg = sutdol_core::config::Config::from_env();
+    // a panic inside the hook is caught and turns into no output; keep the default panic message off the agent's stderr
+    std::panic::set_hook(Box::new(|_| {}));
+    let mut stdin = Vec::new();
+    if std::io::stdin().read_to_end(&mut stdin).is_ok() {
+        let codex = args == ["--codex"];
+        let now = sutdol_core::clock::utc_now();
+        let out = sutdol_core::hook::run(&stdin, codex, &cfg.state_dir, &cfg.codex_dir, now);
+        if !out.is_empty() {
+            println!("{out}");
+        }
+    }
+    ExitCode::SUCCESS
+}
+
+/// `sutdol init`: the hook settings and a daily schedule for this binary, printed (nothing written).
+fn init() -> ExitCode {
+    let bin = std::env::current_exe().map_or_else(
+        |_| "sutdol".to_string(),
+        |p| p.to_string_lossy().into_owned(),
+    );
+    let cfg = sutdol_core::config::Config::from_env();
+    let path = std::env::var("PATH").unwrap_or_default();
+    print!(
+        "{}",
+        sutdol_core::setup::init_text(&bin, &cfg.state_dir, &path)
+    );
+    ExitCode::SUCCESS
+}
+
+/// `sutdol doctor`: one `ok|warn|fail <check> — <detail>` line per prerequisite; exit 1 when one fails.
+fn doctor() -> ExitCode {
+    let cfg = sutdol_core::config::Config::from_env();
+    let home = std::path::PathBuf::from(std::env::var("HOME").unwrap_or_default());
+    let path = std::env::var("PATH").unwrap_or_default();
+    let checks = sutdol_core::setup::doctor(&cfg, &home, &path);
+    for c in &checks {
+        println!("{:<4} {} — {}", c.level, c.name, c.detail);
+    }
+    if checks.iter().any(|c| c.level == "fail") {
+        ExitCode::from(1)
+    } else {
+        ExitCode::SUCCESS
+    }
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
+        Some("hook") => hook(&args[1..]),
+        Some("init") if args.len() == 1 => init(),
+        Some("doctor") if args.len() == 1 => doctor(),
         Some("--version" | "-V") => {
             println!("sutdol {}", sutdol_core::VERSION);
             ExitCode::SUCCESS

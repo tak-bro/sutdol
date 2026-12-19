@@ -1,7 +1,7 @@
 //! Ports learn.py `walk_days` file handling and self-improve.py `session_files`, `project_name`, `_OBSERVER_PROJECT`:
 //! Claude Code keeps one `<projects>/<encoded cwd>/<session>.jsonl` per session.
 
-use super::{Scan, Session, TranscriptSource, err, os_message};
+use super::{Pending, Scan, Session, TranscriptSource, err, mtime_secs};
 use crate::clock::day_number;
 use crate::pystr::{compile, found, sub_str};
 use fancy_regex::Regex;
@@ -10,7 +10,6 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
-use std::time::UNIX_EPOCH;
 
 static PROJECT_PREFIX: LazyLock<Regex> =
     LazyLock::new(|| compile(r"^-Users-[^-]+-(?:workspace-)?", ""));
@@ -113,39 +112,23 @@ impl TranscriptSource for ClaudeCode {
             let mut files = Vec::new();
             walk(&pdir, &mut files);
             for path in files {
-                let read = fs::metadata(&path).and_then(|m| {
-                    let mtime = m
-                        .modified()?
-                        .duration_since(UNIX_EPOCH)
-                        .map_or_else(|e| -e.duration().as_secs_f64(), |d| d.as_secs_f64());
-                    if mtime < oldest {
+                let project = project.clone();
+                let open = move |path: &Path| -> io::Result<Option<Session>> {
+                    if mtime_secs(&fs::metadata(path)?)? < oldest {
                         return Ok(None);
                     }
-                    fs::read(&path).map(Some)
-                });
-                match read {
-                    Ok(None) => {}
-                    Ok(Some(bytes)) => {
-                        let name = path
-                            .file_name()
-                            .map(|n| n.to_string_lossy().into_owned())
-                            .unwrap_or_default();
-                        let text = String::from_utf8_lossy(&bytes).into_owned();
-                        scan.sessions.push(Session::new(
-                            session_id(&name).to_string(),
-                            project.clone(),
-                            text,
-                        ));
-                    }
-                    Err(e) => {
-                        err(&format!(
-                            "unreadable {} ({})",
-                            path.display(),
-                            os_message(&e)
-                        ));
-                        scan.complete = false;
-                    }
-                }
+                    let name = path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    let file = fs::File::open(path)?;
+                    Ok(Some(Session::file(
+                        session_id(&name).to_string(),
+                        project.clone(),
+                        file,
+                    )))
+                };
+                scan.sessions.push(Pending::new(path, Box::new(open)));
             }
         }
         Ok(scan)
@@ -209,9 +192,11 @@ mod tests {
         touch(&root.join("-Users-x-workspace-a/notes.txt"), "x", new);
         let days: BTreeSet<String> = ["2026-11-06".to_string(), "2026-11-07".to_string()].into();
         let scan = ClaudeCode::new(&root).sessions(&days).unwrap();
+        // listed files open lazily; one older than the oldest day opens to None
         let got: Vec<(String, String)> = scan
             .sessions
             .iter()
+            .filter_map(|p| p.open().unwrap())
             .map(|s| (s.project.clone(), s.id.clone()))
             .collect();
         let want = [("a", "s"), ("b", "a"), ("b", "z"), ("b", "nested")]
