@@ -3,7 +3,7 @@
 [![합성 예시 두 건 모두 교훈을 보여주자 20세션 중 실수가 반복된 세션이 10개에서 2개로 줄었습니다. 사용자 개입은 win에서 1개로 유지됐고 guard에서 9개로 늘었습니다.](docs/assets/demo.ko.svg)](#결과-읽는-법)
 
 [![CI](https://github.com/tak-bro/sutdol/actions/workflows/ci.yml/badge.svg)](https://github.com/tak-bro/sutdol/actions/workflows/ci.yml)
-[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Rust 1.89+](https://img.shields.io/badge/rust-1.89%2B-orange.svg)](Cargo.toml)
 [English](README.md)
 
@@ -258,4 +258,4 @@ scripts/oss-score.sh  # 오픈소스 공개 준비 항목 점검
 
 숫돌은 Rust로 만든 단일 실행 파일입니다. 이름은 칼을 가는 숫돌에서 따왔습니다.
 
-[기여 방법](CONTRIBUTING.md) · [보안 신고](SECURITY.md) · [설계와 이력](docs/design.ko.md) · [Apache 2.0](LICENSE)
+[기여 방법](CONTRIBUTING.md) · [보안 신고](SECURITY.md) · [설계와 이력](docs/design.ko.md) · [MIT](LICENSE)

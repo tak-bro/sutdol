@@ -81,9 +81,9 @@ axis() {
       if [ -s "$cache" ] && cmp -s "$cache" "$T/new.dump"; then ok "$1" "learn.db rows identical to base ($(grep -vc '^==' "$cache") rows)${added:+ · new tables not compared: $added}"
       else gap "$1" "learn.db rows differ from base: $(diff "$cache" "$T/new.dump" 2>&1 | head -2 | tr '\n' ' ')"; fi ;;
     license)
-      if grep -q 'Apache License' LICENSE 2>/dev/null && grep -q 'Version 2.0' LICENSE &&
-         grep -q '^license = "Apache-2.0"' Cargo.toml; then ok "$1" "Apache-2.0 (LICENSE, Cargo.toml)"
-      else gap "$1" "LICENSE or Cargo license is not Apache-2.0"; fi ;;
+      if grep -q '^MIT License$' LICENSE 2>/dev/null && grep -q 'Permission is hereby granted' LICENSE &&
+         grep -q '^license = "MIT"' Cargo.toml; then ok "$1" "MIT (LICENSE, Cargo.toml)"
+      else gap "$1" "LICENSE or Cargo license is not MIT"; fi ;;
     privacy)
       # a home path or an email; the placeholder home /Users/x/ (test data) is dropped below
       local pat='/Users/[A-Za-z0-9._-]+/|/home/[A-Za-z0-9._-]+/|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[a-z]{2,}'
@@ -165,7 +165,7 @@ import json, sys
 p = next(p for p in json.load(sys.stdin)["packages"] if p["name"] == "sutdol")
 need = {"description": p["description"], "repository": p["repository"], "readme": p["readme"],
         "rust_version": p["rust_version"], "keywords": len(p["keywords"]) >= 3, "categories": p["categories"],
-        "license": p["license"] == "Apache-2.0"}
+        "license": p["license"] == "MIT"}
 print(" ".join(k for k, v in need.items() if not v))' 2>&1)
       if [ -z "$miss" ]; then ok "$1" "sutdol crate metadata complete"; else gap "$1" "missing: $miss"; fi ;;
     *) gap "$1" "unknown axis" ;;

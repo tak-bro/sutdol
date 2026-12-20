@@ -3,7 +3,7 @@
 [![In two simulated trials, reminders cut repeat mistakes from 10 to 2 per 20 sessions. Human corrections stayed at 1 for win but rose to 9 for guard.](docs/assets/demo.svg)](#reading-the-results)
 
 [![CI](https://github.com/tak-bro/sutdol/actions/workflows/ci.yml/badge.svg)](https://github.com/tak-bro/sutdol/actions/workflows/ci.yml)
-[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Rust 1.89+](https://img.shields.io/badge/rust-1.89%2B-orange.svg)](Cargo.toml)
 [한국어](README.ko.md)
 
@@ -265,4 +265,4 @@ scripts/oss-score.sh  # Open-source readiness checks
 
 sutdol ships as a single Rust binary. The name *sutdol* (숫돌) means whetstone in Korean.
 
-[Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Design notes in Korean](docs/design.ko.md) · [Apache 2.0](LICENSE)
+[Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Design notes in Korean](docs/design.ko.md) · [MIT](LICENSE)
