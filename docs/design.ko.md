@@ -97,7 +97,11 @@ retain 은 Claude Code 말고 Codex CLI·pi 의 세션에서도 실패한 명령
 
 ```bash
 scripts/check.sh      # fmt · clippy -D warnings · test — 커밋 전에 초록
+scripts/agent-score.sh  # 에이전트 계약 점수표 — 마지막 줄 gaps=0
 cargo run -p sutdol -- --version
 ```
 
 커밋은 Conventional Commits, 본문까지 영어.
+
+에이전트가 sutdol 을 부를 때 기대할 수 있는 것(하네스 요소별 증거 테스트, 실패 뒤 `fix:`·`retry:` 줄, `run --strict`)의 정본은
+[agent-contract.md](agent-contract.md)다. 단계 순서는 코드가 소유한다 — 모델은 도구 없이 텍스트만 돌려주고 다음 단계를 고르지 않는다.

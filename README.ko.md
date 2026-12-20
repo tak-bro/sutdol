@@ -164,6 +164,7 @@ sutdol impact    # 교훈을 본 그룹과 보지 않은 그룹 비교
 | `sutdol local impact` 또는 `sutdol impact` | 교훈별 A/B 결과 조회 |
 | `sutdol doctor` | 모델 모드 실행 환경 점검. 필수 항목에 문제가 있으면 종료 코드 1 |
 | `sutdol run` | 모델 학습 세 단계 실행. 중간에 실패해도 다음 단계로 넘어가므로 종료 코드가 0이어도 표준 오류 확인 |
+| `sutdol run --strict` | 같은 실행이지만 단계가 실패했거나, 모델 호출이 답을 못 받았거나, 트랜스크립트를 읽지 못했으면 종료 코드 1. `partial:` 줄이 단계별 결과를 알려 줌 |
 | `sutdol retain [--rebuild]` | 이벤트와 근거 수집. `--rebuild`는 일일 추출 한도 안에서 수집을 마친 날짜도 다시 처리 |
 | `sutdol consolidate` | 교훈과 `recall.json` 갱신 |
 | `sutdol judge` | 판정 기록, 교훈 반영, 진행 중인 PR 확인, 이슈 등록 |
@@ -172,6 +173,9 @@ sutdol impact    # 교훈을 본 그룹과 보지 않은 그룹 비교
 `--days N`과 `--today YYYY-MM-DD`로 조회 기간을 정합니다. UTC 기준 지정일 직전까지 N일을 처리합니다.
 `scan`과 `local run`의 기본값은 14일이고 1~365일을 지정할 수 있습니다. 날짜별 표시는 31일 이하일 때만 나옵니다.
 `run`과 `retain`의 기본값은 3일입니다.
+
+`sutdol --help`는 명령마다 하는 일과 쓰기 여부를 알려 줍니다. 실패한 명령은 표준 오류 끝에 `fix:` 줄과 `retry:` 줄을
+남깁니다. sutdol을 부르는 에이전트가 기대할 수 있는 동작은 [에이전트 계약](docs/agent-contract.md)에 있습니다.
 
 ## 환경 변수
 

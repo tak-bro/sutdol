@@ -37,6 +37,13 @@ Rust tests. The deliberate differences from the reference are listed in [docs/de
 Transcripts from another coding agent go behind the `TranscriptSource` trait (`crates/core/src/source/mod.rs`). An
 adapter only translates rows into the Claude Code shape retain already reads; see `codex.rs` and `pi.rs`.
 
+## Agent contract
+
+sutdol is called by agents, so its output is part of its interface. [docs/agent-contract.md](docs/agent-contract.md)
+states what a caller can rely on, and `scripts/agent-score.sh` checks it: one line per check and `gaps=<n>` last. Keep
+it at `gaps=0`. A new command needs a line in `sutdol --help` and in `llms.txt`; a new failure needs a `fix:` and a
+`retry:` line after its error line.
+
 ## Commit messages
 
 [Conventional Commits](https://www.conventionalcommits.org/) in English: `feat(hook): …`, `fix(retain): …`, `perf: …`.

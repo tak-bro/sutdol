@@ -167,6 +167,7 @@ sutdol can file a candidate through `LEARN_ISSUE_CMD` with `--no-merge`. It crea
 | `sutdol local impact` or `sutdol impact` | Read per-lesson A/B results |
 | `sutdol doctor` | Check model-mode prerequisites. Exit 1 means a required check failed. |
 | `sutdol run` | Run all three model stages. Check stderr even on exit 0 because later stages still run after a failure. |
+| `sutdol run --strict` | The same run, but exit 1 when a stage failed, a model call gave no answer or a transcript could not be read. A `partial:` line names each stage's result. |
 | `sutdol retain [--rebuild]` | Collect events and facts. Rebuild revisits completed days within the daily extraction budget. |
 | `sutdol consolidate` | Update lessons and `recall.json` |
 | `sutdol judge` | Record verdicts, apply winners, follow pending PRs and route issues |
@@ -175,6 +176,9 @@ sutdol can file a candidate through `LEARN_ISSUE_CMD` with `--no-merge`. It crea
 `--days N` and `--today YYYY-MM-DD` select completed UTC days before the given date.
 `scan` and `local run` default to 14 days and accept 1–365. The scan calendar appears for windows up to 31 days.
 `run` and `retain` default to 3 days.
+
+`sutdol --help` says what each command does and whether it writes. A failed command ends stderr with a `fix:` line
+and a `retry:` line. What an agent calling sutdol can rely on is in the [agent contract](docs/agent-contract.md).
 
 ## Configuration
 

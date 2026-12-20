@@ -487,6 +487,10 @@ pub struct Report {
     pub added: usize,
     pub kept: usize,
     pub days: Vec<String>,
+    /// Days of the window whose transcripts were not all read: they stay open and the next run walks them again.
+    pub unread: usize,
+    /// Days whose facts are still missing because the model gave no answer.
+    pub model_failed: usize,
 }
 
 /// `cmd_retain`. `Ok(None)` = this host is not the lane runner (nothing happens).
@@ -551,7 +555,7 @@ pub fn run(
         }
         tx.commit()?;
     }
-    let mut kept = 0;
+    let (mut kept, mut unread, mut model_failed) = (0, 0, 0);
     for d in &days {
         let row: Option<(i64, i64)> = con
             .query_row(
@@ -565,6 +569,9 @@ pub fn run(
                 },
             )
             .optional()?;
+        if !matches!(row, Some((done, _)) if done != 0) {
+            unread += 1;
+        }
         if !matches!(row, Some((done, 0)) if done != 0) {
             continue; // facts wait for a complete walk
         }
@@ -572,13 +579,21 @@ pub fn run(
         kept += n;
         if ok {
             con.execute("UPDATE days SET facts_done = 1 WHERE day = ?", [d])?;
+        } else {
+            model_failed += 1;
         }
     }
     println!(
         "retain: events +{added}, facts +{kept} ({})",
         days.join(", ")
     );
-    Ok(Some(Report { added, kept, days }))
+    Ok(Some(Report {
+        added,
+        kept,
+        days,
+        unread,
+        model_failed,
+    }))
 }
 
 #[cfg(test)]

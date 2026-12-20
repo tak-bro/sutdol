@@ -4,6 +4,22 @@ use crate::config::Config;
 use rusqlite::{Connection, OpenFlags};
 use std::fmt::Write;
 
+/// How many landing attempts have failed so far: the `promote-failed` rows of the history table. `Ok(0)` when there
+/// is no state yet. judge records a failed landing and still returns Ok, so `run --strict` compares this count before
+/// and after judge to see one; an error here means that comparison cannot be made, which the caller must not read as
+/// "no failure". Read only.
+pub fn landing_failures(state_dir: &std::path::Path) -> rusqlite::Result<i64> {
+    let path = state_dir.join("learn.db");
+    if !path.exists() {
+        return Ok(0);
+    }
+    Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY)?.query_row(
+        "SELECT COUNT(*) FROM history WHERE reason LIKE 'promote-failed%'",
+        [],
+        |r| r.get(0),
+    )
+}
+
 /// The text `status` prints, lines joined with newlines (the caller adds the last one).
 pub fn render(cfg: &Config) -> rusqlite::Result<String> {
     let path = cfg.state_dir.join("learn.db");
