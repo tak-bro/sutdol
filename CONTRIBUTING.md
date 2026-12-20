@@ -50,4 +50,4 @@ it at `gaps=0`. A new command needs a line in `sutdol --help` and in `llms.txt`;
 
 ## License
 
-By contributing you agree that your work is licensed under the [Apache License 2.0](LICENSE).
+By contributing you agree that your work is licensed under the [MIT License](LICENSE).
