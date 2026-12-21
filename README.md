@@ -98,8 +98,8 @@ Each lesson gets its own experiment. The hook assigns each session to a group fo
 By default, it withholds the reminder in 30% of sessions. Both groups leave a record of the first opportunity to show it.
 
 The hook allows up to 3 reminders and 600 characters per call, with a limit of 12 reminders per session.
-A given lesson appears at most once per session. In local mode, crowded lists rotate by session so lower-ranked
-reminders also get tested.
+A given lesson appears at most once per session. Crowded lists rotate by session so lower-ranked reminders also get
+tested.
 
 ![A recorded hook call shows a hand-written lesson in session A and withholds it in session B](docs/assets/demo.gif)
 

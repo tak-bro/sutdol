@@ -8,8 +8,6 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::Path;
 
-/// Observations a scope hands the recall hook.
-const RECALL_PER_SCOPE: usize = 3;
 /// An observation is also recalled where its evidence happened (narrow scopes only).
 const RECALL_ALSO: [&str; 2] = ["bash:", "skill:"];
 
@@ -58,13 +56,10 @@ fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
     res
 }
 
-/// Writes recall.json; returns the entry count `cmd_consolidate` prints.
+/// Writes recall.json with every recallable lesson per scope, marked `rotate`: the hook gives each session its own
+/// window of a crowded scope, so a lesson below the top ranks still gets exposures and a verdict.
+/// Returns the entry count `cmd_consolidate` prints.
 pub fn write_recall(con: &Connection, cfg: &Config) -> rusqlite::Result<usize> {
-    write_index(con, cfg, false)
-}
-
-/// Local trials share the same quotas but rotate eligible lessons at hook time.
-pub(crate) fn write_index(con: &Connection, cfg: &Config, rotate: bool) -> rusqlite::Result<usize> {
     let mut scopes: BTreeMap<String, Vec<Value>> = BTreeMap::new();
     let mut st = con.prepare(
         "SELECT o.id, o.scope, o.text, COUNT(DISTINCT f.session) AS sessions, COUNT(*) AS proof \
@@ -77,19 +72,62 @@ pub(crate) fn write_index(con: &Connection, cfg: &Config, rotate: bool) -> rusql
         .collect::<Result<_, _>>()?;
     for (id, scope, text) in rows {
         for sc in recall_scopes(con, &id, &scope)? {
-            let lst = scopes.entry(sc).or_default();
-            if rotate || lst.len() < RECALL_PER_SCOPE {
-                lst.push(json!({"id": id, "text": text}));
-            }
+            scopes
+                .entry(sc)
+                .or_default()
+                .push(json!({"id": id, "text": text}));
         }
     }
     let count = scopes.values().map(Vec::len).sum();
-    let mut doc =
-        json!({"version": 1, "at": utc_stamp(), "holdout_pct": cfg.holdout_pct, "scopes": scopes});
-    if rotate {
-        doc["rotate"] = Value::Bool(true);
-    }
+    let doc = json!({
+        "version": 1,
+        "at": utc_stamp(),
+        "holdout_pct": cfg.holdout_pct,
+        "rotate": true,
+        "scopes": scopes
+    });
     let body = dumps(&doc, Style::UTF8_SORTED) + "\n";
     write_atomic(&cfg.state_dir.join("recall.json"), &body).map_err(io_err)?;
     Ok(count)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::connect;
+
+    #[test]
+    fn a_crowded_scope_lists_every_lesson_for_the_hook_to_rotate() {
+        let dir = std::env::temp_dir().join(format!("sutdol-recall-{}", crate::ids::nonce()));
+        std::fs::create_dir(&dir).unwrap();
+        let state = dir.to_string_lossy().into_owned();
+        let cfg = Config::from_lookup(|k| (k == "LEARN_STATE_DIR").then(|| state.clone()));
+        let con = connect(&dir).unwrap();
+        for i in 0..5 {
+            let (obs, fact) = (format!("o{i}"), format!("f{i}"));
+            con.execute(
+                "INSERT INTO observations (id, scope, text, kind, status) \
+                 VALUES (?, 'tool:REPL', 'tip', 'lesson', 'active')",
+                [&obs],
+            )
+            .unwrap();
+            con.execute(
+                "INSERT INTO facts (id, event, scope, session, day) VALUES (?, 'none', 'tool:REPL', ?, '2026-12-01')",
+                [&fact, &format!("s{i}")],
+            )
+            .unwrap();
+            con.execute(
+                "INSERT INTO evidence (obs, fact) VALUES (?, ?)",
+                [&obs, &fact],
+            )
+            .unwrap();
+        }
+        assert_eq!(write_recall(&con, &cfg).unwrap(), 5);
+        let doc: Value =
+            serde_json::from_str(&std::fs::read_to_string(dir.join("recall.json")).unwrap())
+                .unwrap();
+        assert_eq!(doc["rotate"], Value::Bool(true));
+        assert_eq!(doc["scopes"]["tool:REPL"].as_array().unwrap().len(), 5);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }

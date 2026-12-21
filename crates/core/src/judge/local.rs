@@ -1,6 +1,6 @@
 //! Model-free trials run in an isolated database and never enter the landing pipeline.
 use crate::{
-    clock::utc_stamp, config::Config, ids::short_id, recall::write_index, retain,
+    clock::utc_stamp, config::Config, ids::short_id, recall::write_recall, retain,
     source::TranscriptSource, store::connect,
 };
 use rusqlite::params;
@@ -185,13 +185,14 @@ pub fn run(
     // Expired exposures must not manufacture another verdict on an unchanged rerun.
     let now = crate::clock::utc_now();
     let cutoff = crate::act::exposure_cutoff(now);
-    let retired = super::score(cfg, &tx, Some(&cutoff))?;
+    let decided = super::score(cfg, &tx, Some(&cutoff))?;
+    let retired = decided.iter().filter(|d| d.starts_with("retired ")).count();
+    let winners = decided.iter().filter(|d| d.starts_with("winner ")).count();
     tx.commit()?;
     crate::act::cleanup(cfg, now);
-    let ready = write_index(&con, cfg, true)?;
+    let ready = write_recall(&con, cfg)?;
     println!(
-        "local: {added} new events · {new} new trials · {ready} recall entries · {} retired",
-        retired.len()
+        "local: {added} new events · {new} new trials · {ready} recall entries · {retired} retired · {winners} winners"
     );
     Ok(())
 }
