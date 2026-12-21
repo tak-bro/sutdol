@@ -196,8 +196,8 @@ struct Prev {
     counts: [Option<i64>; 4],
 }
 
-/// `cmd_judge`. Returns the decided lines (`retired <id>`), or None when this host is not the
-/// lane runner.
+/// `cmd_judge`. Returns the decided lines (`retired <id>`, `winner <id>`, then what acting did), or None when this
+/// host is not the lane runner.
 pub fn run(cfg: &Config) -> Result<Option<Vec<String>>, Box<dyn std::error::Error>> {
     if !runner_ok(cfg.lane_runner.as_deref()) {
         return Ok(None);
@@ -317,6 +317,7 @@ fn score(
             decided.push(format!("retired {id}"));
         } else if verdict == "win" && settled && status.as_deref() == Some("active") {
             set_status(con, &id, "winner", &why)?;
+            decided.push(format!("winner {id}"));
         }
     }
     Ok(decided)
