@@ -28,7 +28,7 @@ Thanks for helping. sutdol is small on purpose: one Rust binary, state in SQLite
 
 sutdol started as a port of a Python tool, and two scripts still compare against it: `scripts/diff-learn.sh` runs both
 on the same fixtures and diffs the learn.db rows, and `scripts/hook-vectors.py` regenerates the recall hook's expected
-outputs. Both need that Python reference checked out (`AGENT_CONFIG`), which is not public. You can skip them: CI does
+outputs from a retired Python hook in that reference's history. Both need the Python reference checked out (`AGENT_CONFIG`), which is not public. You can skip them: CI does
 not run them, and the behaviour they cover is pinned by the committed fixtures (`crates/core/tests/fixtures/`) and the
 Rust tests. The deliberate differences from the reference are listed in [docs/design.ko.md](docs/design.ko.md).
 

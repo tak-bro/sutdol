@@ -15,5 +15,5 @@ fn demo_runs_every_outcome_without_setup() {
         .filter(|line| line.contains('/'))
         .map(|line| line.split_whitespace().next().unwrap())
         .collect();
-    assert_eq!(rows, ["wait", "open", "win", "loss", "guard"]);
+    assert_eq!(rows, ["wait", "open", "win", "loss", "guard", "flat"]);
 }

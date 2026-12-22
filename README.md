@@ -117,13 +117,16 @@ These independent examples come from `sutdol demo`. In each column, the group th
 | Verdict | Repeat mistake | Human correction | Interpretation |
 |---|---|---|---|
 | `wait` | 1/10 vs 10/20 | 1/10 vs 1/20 | At least one group has fewer than 15 sessions |
-| `open` | 9/20 vs 10/20 | 1/20 vs 1/20 | No clear difference yet |
-| `win` | 2/20 vs 10/20 | 1/20 vs 1/20 | Fewer repeats |
-| `guard` | 2/20 vs 10/20 | 9/20 vs 1/20 | Fewer repeats, but you had to intervene more often |
-| `loss` | 10/20 vs 2/20 | 1/20 vs 1/20 | More repeats |
+| `open` | 15/40 vs 16/40 | 1/40 vs 1/40 | No clear difference yet |
+| `win` | 3/40 vs 16/40 | 1/40 vs 1/40 | Fewer repeats |
+| `guard` | 3/40 vs 16/40 | 9/40 vs 1/40 | Fewer repeats, but you had to intervene more often |
+| `loss` | 16/40 vs 3/40 | 1/40 vs 1/40 | More repeats |
+| `flat` | 14/280 vs 6/120 | 9/280 vs 4/120 | No win after 400 sessions |
 
-The judge uses a one-sided two-proportion z-test with a threshold of p < 0.1. A rise in corrections can block a win.
+The judge looks at every trial daily, so it uses a sequential test (p < 0.1) that stays valid under repeated looks.
+In simulated trials, fewer than 5% of lessons without any effect won. A rise in corrections can block a win.
 Two consecutive recorded wins make a lesson a `winner`. Two consecutive losses retire it.
+A lesson that has not won after 400 sessions is retired as well, which frees its place for another one.
 The same verdict on unchanged counts doesn't count twice. In local mode, expiring old sessions alone
 cannot confirm a second win or loss.
 

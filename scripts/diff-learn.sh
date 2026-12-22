@@ -57,7 +57,8 @@ esac
 if [ "$STAGE" = all ]; then
   pin_python
   export LEARN_PY_REF_DIR=$PIN
-  for s in retain facts consolidate recall judge act run real; do
+  # recall, judge, act and run differ from learn.py on purpose (docs/design.ko.md): call them by name to see how
+  for s in retain facts consolidate real; do
     out=$("$0" "$s") || { echo "$out"; die "stage $s differs"; }
     echo "$out" | tail -n 1
   done

@@ -8,14 +8,15 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::Path;
 
-/// An observation is also recalled where its evidence happened (narrow scopes only).
-const RECALL_ALSO: [&str; 2] = ["bash:", "skill:"];
+/// A lesson is also recalled at the shell programs its evidence came from: a `hook:` lesson has no call of its own.
+/// Not at the evidence's skills: a skill's start is far from the mistake, and it used up the lesson's one showing per session.
+const RECALL_ALSO: &str = "bash:";
 
 fn io_err(e: std::io::Error) -> rusqlite::Error {
     rusqlite::Error::ToSqlConversionFailure(Box::new(e))
 }
 
-/// The observation's own scope, then the bash/skill scopes its evidence events carried.
+/// The observation's own scope, then the bash scopes its evidence events carried.
 fn recall_scopes(con: &Connection, obs_id: &str, own: &str) -> rusqlite::Result<Vec<String>> {
     let mut out = vec![own.to_string()];
     let mut st = con.prepare(
@@ -30,7 +31,7 @@ fn recall_scopes(con: &Connection, obs_id: &str, own: &str) -> rusqlite::Result<
         let list: Vec<Value> = serde_json::from_str(&raw)
             .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
         for s in list.iter().filter_map(Value::as_str) {
-            if RECALL_ALSO.iter().any(|p| s.starts_with(p)) && !out.iter().any(|o| o == s) {
+            if s.starts_with(RECALL_ALSO) && !out.iter().any(|o| o == s) {
                 out.push(s.to_string());
             }
         }
@@ -95,6 +96,26 @@ pub fn write_recall(con: &Connection, cfg: &Config) -> rusqlite::Result<usize> {
 mod tests {
     use super::*;
     use crate::store::connect;
+
+    /// A hook lesson is recalled at the command that trips the hook; no lesson is recalled at a skill it only shared a
+    /// session with.
+    #[test]
+    fn evidence_adds_its_shell_program_and_never_its_skill() {
+        let dir = std::env::temp_dir().join(format!("sutdol-recall-{}", crate::ids::nonce()));
+        std::fs::create_dir(&dir).unwrap();
+        let con = connect(&dir).unwrap();
+        con.execute_batch(
+            r#"INSERT INTO events (id, scopes) VALUES ('e', '["hook:commit.py","bash:git","skill:ship","tool:Bash"]');
+            INSERT INTO facts (id, event) VALUES ('f', 'e');
+            INSERT INTO evidence (obs, fact) VALUES ('o', 'f');"#,
+        )
+        .unwrap();
+        assert_eq!(
+            recall_scopes(&con, "o", "hook:commit.py").unwrap(),
+            ["hook:commit.py", "bash:git"]
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn a_crowded_scope_lists_every_lesson_for_the_hook_to_rotate() {

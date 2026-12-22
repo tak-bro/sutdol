@@ -185,6 +185,18 @@ fn codex_session_maps_interactive_rollouts_only() {
         want,
         "found under the root"
     );
+    // only the first line is read, so a long session's rollout is mapped at any size
+    fs::File::options()
+        .write(true)
+        .open(&rollout)
+        .unwrap()
+        .set_len(65 << 20)
+        .unwrap();
+    assert_eq!(
+        hook::codex_session(&given, &root_c).unwrap(),
+        want,
+        "over 64 MiB"
+    );
     for extra in [
         r#", "originator": "codex_exec""#,
         r#", "source": "exec""#,

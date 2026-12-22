@@ -318,7 +318,7 @@ pub fn codex_session(payload: &Map<String, Value>, codex_root: &Path) -> Result<
             _ => return Ok(String::new()),
         }
     };
-    let regular = fs::metadata(&path).is_ok_and(|m| m.is_file() && m.len() <= 64 << 20);
+    let regular = fs::metadata(&path).is_ok_and(|m| m.is_file());
     if fs::canonicalize(&path).ok().as_deref() != Some(path.as_path()) || !regular {
         return Ok(String::new());
     }
