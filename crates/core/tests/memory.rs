@@ -1075,6 +1075,29 @@ fn threshold_and_repeat() {
     assert_eq!(fx.status(ID), "winner");
 }
 
+/// A lesson that shows no effect for a whole trial gives its recall slot up instead of staying active for ever.
+#[test]
+fn a_trial_without_effect_retires_the_lesson() {
+    let (fx, db, cfg) = trial("active");
+    let mut rows = String::new();
+    for i in 0..400 {
+        let arm = if i % 10 < 3 { "holdout" } else { "treat" };
+        rows += &format!(
+            "{}\n",
+            serde_json::json!({"obs":ID,"session":format!("flat{i}"),"arm":arm,"ts":"2026-12-01T12:00:00Z","scope":"project:alpha"})
+        );
+    }
+    let path = fx.state.join("exposures.jsonl");
+    fs::write(&path, rows.lines().skip(1).collect::<Vec<_>>().join("\n")).unwrap();
+    assert_eq!(verdict(&db, &cfg), "open");
+    assert_eq!(fx.status(ID), "active");
+    fs::write(&path, rows).unwrap();
+    assert_eq!(verdict(&db, &cfg), "flat");
+    assert_eq!(fx.status(ID), "retired");
+    let recall = fs::read_to_string(fx.state.join("recall.json")).unwrap();
+    assert!(!recall.contains(ID));
+}
+
 #[test]
 fn pooled_symmetry() {
     use sutdol_core::judge::one_sided_p;

@@ -1,4 +1,5 @@
-//! Ports learn.py `read_exposures`, `one_sided_p`, `arm_counts` and the verdict half of `cmd_judge`.
+//! Ports learn.py `read_exposures`, `one_sided_p`, `arm_counts` and the loop of `cmd_judge`. The verdicts are sutdol's
+//! own (`sequential_p`, `TRIAL_MAX`): do not match them to learn.py.
 //!
 //! The acting loop, `cleanup` and `SI.notify` live in `act.rs`; `run` calls them in Python's order.
 
@@ -20,8 +21,13 @@ use std::collections::{BTreeMap, HashSet};
 
 /// Exposed sessions per arm before a verdict.
 const MIN_ARM: i64 = 15;
-/// One-sided two-proportion z-test threshold.
+/// Threshold for both verdict p-values and for the correction guard.
 const P_DECIDE: f64 = 0.1;
+/// Exposed sessions a trial may take. A lesson that has not won by then leaves recall, so its slot goes to another one.
+const TRIAL_MAX: i64 = 400;
+/// Shown-to-hidden recurrence ratios each verdict looks for: a lesson that helps, a lesson that hurts.
+const HELPS: [f64; 4] = [0.1, 0.25, 0.5, 0.75];
+const HURTS: [f64; 3] = [4.0 / 3.0, 2.0, 4.0];
 
 /// One exposure row (`exposures.jsonl`): the arm, the session, the first-shown time, the observation.
 pub struct Exposure {
@@ -71,6 +77,31 @@ pub fn one_sided_p(k_a: i64, n_a: i64, k_b: i64, n_b: i64) -> f64 {
     let se = (p * (1.0 - p) * (1.0 / fa + 1.0 / fb)).sqrt();
     let z = (k_b as f64 / fb - k_a as f64 / fa) / se;
     0.5 * libm::erfc(z / 2.0_f64.sqrt())
+}
+
+/// P-value for "shown sessions recur at one of `ratios` times the hidden rate", safe to read after every new session.
+/// The judge looks daily, and a fixed-sample test repeated daily calls almost any lesson a winner sooner or later.
+/// Assignment is random, so a lesson without effect leaves the hidden arm's share of the recurring sessions equal to
+/// its share of all sessions. The likelihood ratio against that share, averaged over `ratios`, is a test martingale:
+/// it exceeds 1/p with probability at most p over the whole trial, not only at one look. The share is the observed
+/// one, not `holdout_pct`, so changing that setting during a trial is safe. That makes the bound approximate; the
+/// simulation test below holds it.
+fn sequential_p([n_t, k_t]: [i64; 2], [n_h, k_h]: [i64; 2], ratios: &[f64]) -> f64 {
+    if n_t == 0 || n_h == 0 {
+        return 1.0;
+    }
+    let share = n_h as f64 / (n_t + n_h) as f64;
+    let evidence = ratios
+        .iter()
+        .map(|ratio| {
+            let expected = share / (share + (1.0 - share) * ratio);
+            (k_h as f64 * (expected / share).ln()
+                + k_t as f64 * ((1.0 - expected) / (1.0 - share)).ln())
+            .exp()
+        })
+        .sum::<f64>()
+        / ratios.len() as f64;
+    (1.0 / evidence).min(1.0)
 }
 
 /// Python `round(x, 4)`: the exact decimal value rounded half to even, back to the nearest float.
@@ -152,8 +183,8 @@ fn evaluate([n_t, k_t, c_t]: Arm, [n_h, k_h, c_h]: Arm) -> Option<(&'static str,
     if n_t.min(n_h) < MIN_ARM {
         return None;
     }
-    let p_win = one_sided_p(k_t, n_t, k_h, n_h);
-    let p_loss = one_sided_p(k_h, n_h, k_t, n_t);
+    let p_win = sequential_p([n_t, k_t], [n_h, k_h], &HELPS);
+    let p_loss = sequential_p([n_t, k_t], [n_h, k_h], &HURTS);
     let mut verdict = if p_win < P_DECIDE {
         "win"
     } else if p_loss < P_DECIDE {
@@ -163,6 +194,9 @@ fn evaluate([n_t, k_t, c_t]: Arm, [n_h, k_h, c_h]: Arm) -> Option<(&'static str,
     };
     if verdict == "win" && one_sided_p(c_h, n_h, c_t, n_t) < P_DECIDE {
         verdict = "guard"; // fewer recurrences but more corrections
+    }
+    if matches!(verdict, "open" | "guard") && n_t + n_h >= TRIAL_MAX {
+        verdict = "flat";
     }
     Some((verdict, p_win, p_loss))
 }
@@ -176,10 +210,11 @@ pub fn demo() {
     println!("Result   Shown   Hidden    Shown   Hidden");
     for (shown, hidden) in [
         ([10, 1, 1], [20, 10, 1]),
-        ([20, 9, 1], [20, 10, 1]),
-        ([20, 2, 1], [20, 10, 1]),
-        ([20, 10, 1], [20, 2, 1]),
-        ([20, 2, 9], [20, 10, 1]),
+        ([40, 15, 1], [40, 16, 1]),
+        ([40, 3, 1], [40, 16, 1]),
+        ([40, 16, 1], [40, 3, 1]),
+        ([40, 3, 9], [40, 16, 1]),
+        ([280, 14, 9], [120, 6, 4]),
     ] {
         let result = evaluate(shown, hidden).map_or("wait", |(v, _, _)| v);
         let ([n, k, c], [m, l, d]) = (shown, hidden);
@@ -188,7 +223,10 @@ pub fn demo() {
     println!();
     println!("wait = need {MIN_ARM} sessions per group · open = no clear difference");
     println!("guard = fewer mistakes, but more human corrections");
-    println!("Promotion or retirement takes two consecutive wins or losses with new data.");
+    println!("flat = no win after {TRIAL_MAX} sessions, the lesson is retired");
+    println!(
+        "Promotion takes two consecutive wins with new data. Two such losses retire a lesson."
+    );
 }
 
 struct Prev {
@@ -315,6 +353,10 @@ fn score(
         if verdict == "loss" && settled {
             set_status(con, &id, "retired", &why)?;
             decided.push(format!("retired {id}"));
+        } else if verdict == "flat" && status.as_deref() == Some("active") {
+            let why = format!("no effect: treat {k_t}/{n_t} vs holdout {k_h}/{n_h}");
+            set_status(con, &id, "retired", &why)?;
+            decided.push(format!("retired {id}"));
         } else if verdict == "win" && settled && status.as_deref() == Some("active") {
             set_status(con, &id, "winner", &why)?;
             decided.push(format!("winner {id}"));
@@ -385,6 +427,67 @@ pub fn impact(cfg: &Config) -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Shown and hidden counts after `sessions` random assignments (30% hidden), looked at after every fifth one the
+    /// way a daily judge does. The first decision in two looks in a row ends the trial.
+    fn simulate(seed: &mut u64, shown: f64, hidden: f64) -> &'static str {
+        let mut next = || {
+            *seed ^= *seed << 13;
+            *seed ^= *seed >> 7;
+            *seed ^= *seed << 17;
+            (*seed >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let (mut t, mut h, mut last) = ([0; 3], [0; 3], "wait");
+        loop {
+            for _ in 0..5 {
+                let (arm, rate) = if next() < 0.3 {
+                    (&mut h, hidden)
+                } else {
+                    (&mut t, shown)
+                };
+                arm[0] += 1;
+                arm[1] += i64::from(next() < rate);
+            }
+            let verdict = evaluate(t, h).map_or("wait", |(v, _, _)| v);
+            if verdict == "flat" || (verdict == last && matches!(verdict, "win" | "loss")) {
+                return verdict;
+            }
+            last = verdict;
+        }
+    }
+
+    /// The z-test this replaced promoted about 3 of 10 lessons without any effect under the same daily looks.
+    #[test]
+    fn daily_looks_rarely_promote_a_useless_lesson_and_still_find_a_useful_one() {
+        let mut seed = 0x5eed_u64;
+        let mut wins = |shown: f64, hidden: f64| {
+            (0..1000)
+                .filter(|_| simulate(&mut seed, shown, hidden) == "win")
+                .count()
+        };
+        for rate in [0.02, 0.06, 0.15, 0.3] {
+            let n = wins(rate, rate);
+            assert!(n < 50, "{n} of 1000 useless lessons won at rate {rate}");
+        }
+        let n = wins(0.02, 0.1);
+        assert!(n > 750, "{n} of 1000 lessons that cut 10% to 2% won");
+    }
+
+    #[test]
+    fn one_recurrence_decides_nothing_and_a_trial_ends() {
+        let verdict = |t, h| evaluate(t, h).map(|(v, _, _)| v);
+        // both were a win under the z-test
+        assert_eq!(verdict([34, 0, 0], [17, 1, 0]), Some("open"));
+        assert_eq!(verdict([61, 0, 0], [26, 1, 0]), Some("open"));
+        assert_eq!(verdict([279, 14, 0], [120, 6, 0]), Some("open"));
+        assert_eq!(verdict([280, 14, 0], [120, 6, 0]), Some("flat"));
+        // a lesson the correction guard keeps back does not stay in recall for ever either
+        assert_eq!(verdict([40, 3, 9], [40, 16, 1]), Some("guard"));
+        assert_eq!(verdict([280, 14, 90], [120, 40, 4]), Some("flat"));
+        // large counts stay finite
+        assert_eq!(verdict([9000, 0, 0], [9000, 9000, 0]), Some("win"));
+        assert_eq!(verdict([9000, 9000, 0], [9000, 0, 0]), Some("loss"));
+    }
 
     // Expected values: python3 learn.one_sided_p / round (Python reference learn.py @ 83eeea20).
     #[test]

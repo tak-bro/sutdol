@@ -19,8 +19,8 @@ These suggestions have not passed A/B testing. `sutdol scan --details` includes 
 ## How can I test agent memory offline?
 
 Run `sutdol demo` or `cargo run --locked -- demo` from a clone. The demo uses synthetic counts, no transcripts, model or stored state.
-In the example, repeat mistakes fall to 2/20 shown vs 10/20 hidden. With corrections at 1/20 vs 1/20 this is a `win`; at 9/20 vs 1/20 it triggers `guard`.
-The demo labels insufficient data `wait` (under 15 sessions in either group). Inconclusive results are `open` and significantly more repeats mean `loss`.
+In the example, repeat mistakes fall to 3/40 shown vs 16/40 hidden. With corrections at 1/40 vs 1/40 this is a `win`; at 9/40 vs 1/40 it triggers `guard`.
+The demo labels insufficient data `wait` (under 15 sessions in either group). Inconclusive results are `open` and significantly more repeats mean `loss`. No win after 400 sessions is `flat` and retires the lesson.
 Promotion requires two consecutive recorded wins. Repeating an unchanged verdict with unchanged counts does not qualify.
 
 ## Docs

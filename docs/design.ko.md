@@ -36,9 +36,22 @@ harness 는 `LEARN_PY_REF`(기본 83eeea20…, correction guard 가 든 agent-co
 다섯째 차이: retain 이 사람 턴마다 툴 순서를 `workflows` 표에 남기고 consolidate 가 반복 작업을 새 스킬 후보로 만든다(아래 반복 작업 절). harness 는 `workflows` 표를 덤프하지 않는다. 픽스처에 3 세션·2 일 반복 작업이 생기면 consolidate stdout 에 `workflow candidates` 줄이 더해진다.
 
 - `real`: 실제 `~/.claude/projects` 의 마지막 3일을 읽기 전용으로 retain 해 events·days 를 비교한다(릴리스 빌드, 별도 임시 상태 디렉터리, 항상 실패하는 모델).
-- `all`: 위를 순서대로 모두 돌리고 마지막 줄에 `diff-learn all: identical` 을 낸다.
+- `all`: `retain`·`facts`·`consolidate`·`real` 을 돌리고 마지막 줄에 `diff-learn all: identical` 을 낸다.
 
-agent-config 는 별도 전환 PR 이 날 때까지 계속 learn.py 를 돌린다.
+여섯째 차이: 판정과 recall 은 learn.py 를 따르지 않는다(아래 판정 절). 그래서 `recall`·`judge`·`act`·`run` 단계는 다르게 나오는 것이 정상이고 `all` 은 이 넷을 돌리지 않는다.
+
+## 판정 — 매일 봐도 유효한 검정
+
+judge 는 매일 다시 판정한다. 고정 표본용 z 검정(p < 0.1, 두 번 연속)을 매일 되풀이하면 효과 없는 교훈도 언젠가 이긴다. 시뮬레이션(하루 5세션, 숨김 30%, 200일)에서 29~42% 가 승격됐고, 실제로 `0/34 vs 1/17` 이 win 이었다(2026-12-20).
+
+- **순차 검정** — 배정이 무작위라 효과가 없으면 재발한 세션 중 숨김 쪽의 몫이 전체 세션에서의 몫과 같다. 그 몫에 대한 우도비를 몇 가지 효과 크기에 대해 평균한 값이 증거이고, 역수가 p 다. 언제 멈춰도 거짓 승리 확률이 묶인다. 같은 조건에서 효과 없는 교훈의 승격은 1~3%, 재발을 10% → 2% 로 줄이는 교훈의 승격은 약 83% 다.
+- **몫은 설정값이 아니라 관측값** — 시험 도중 `LEARN_HOLDOUT_PCT` 를 바꿔도 판정이 깨지지 않는다.
+- **`flat`** — 400 세션 안에 이기지 못하면 폐기한다. 없으면 효과 없는 교훈이 recall 자리를 계속 차지한다.
+- **교정 가드** — 그대로 한 번 보는 z 검정이다. 승격을 막는 쪽으로만 쓰여 예민한 편이 안전하다.
+- **recall 스코프** — 교훈은 자기 스코프에서만 띄운다. 증거가 난 `bash:` 스코프는 더한다(`hook:` 교훈은 자기 호출이 없다). 증거가 난 `skill:` 스코프는 뺀다. 스킬 시작 때 미리 띄우면 세션당 한 번뿐인 기회를 실수할 자리에서 먼 곳에 쓴다. 2026-12-22 에 `skill:10x` 하나에 24개가 붙어 있었다.
+- Claude 훅의 matcher 는 `*` 다. 목록에 없는 도구의 교훈(`tool:ExitWorktree`)은 한 번도 표시되지 않았다.
+
+agent-config 의 훅도 `sutdol hook` 이다. Python 훅(`learn-recall.py`)은 agent-config 이력에만 남아 있다.
 
 ## 반복 작업 → 새 스킬 후보 (#7)
 
@@ -53,7 +66,7 @@ agent-config 는 별도 전환 PR 이 날 때까지 계속 learn.py 를 돌린�
 ## memory 층 (M2)
 
 holdout 으로 이긴 lesson 은 skill: 스코프일 때만 SKILL.md 로 착지한다(M1). M2 는 나머지 winner 를 memory 파일로 착지시킨다.
-판정(holdout A/B + 교정 가드)은 M1 그대로고, 착지만 넓힌다.
+판정(holdout A/B + 교정 가드)은 그대로 두고 착지만 넓힌다.
 
 - **`project:<name>`** — 그 프로젝트의 Claude Code auto-memory `<CLAUDE_PROJECTS_DIR>/<dir>/memory/MEMORY.md` 의 `## Learned` 에
   `- <text> <!-- obs:<id> -->` 한 줄을 직접 쓴다(git 밖, 자동 적용). `<dir>` 은 `project_name(dir)` 역매칭으로 찾는다.
@@ -90,7 +103,7 @@ retain 은 Claude Code 말고 Codex CLI·pi 의 세션에서도 실패한 명령
 - 헤드리스 `codex exec` 세션(`originator` 가 `codex_exec`)의 프롬프트는 사람 턴이 아니다(Claude 의 `sdk-cli` 와 같다). 파일 크기 상한은 없다 — 세 에이전트 모두 원본을 한 줄씩 읽는다. 상한을 두면 긴 세션 하나가 창 안의 모든 날을 열어 두어 사실 추출이 멈춘다. 심링크 `.jsonl` 은 읽지 않는다.
 - 하루 사실 추출 예산은 전체 80건이다. 재시도까지 포함해 그날 시도한 건수가 가장 적은 에이전트부터 배정하고 남는 몫은 다른 에이전트가 쓴다.
 - `sutdol init` 의 Codex `hooks.json` 을 붙이고 Codex `/hooks`에서 `sutdol hook --codex`의 UserPromptSubmit과 Bash PreToolUse를 신뢰하면 대화형 세션에서 교훈을 시험한다. 훅은 세션 UUID를 수집기와 같은 `codex-<rollout 파일명에서 확장자 제외>`로 변환한다. 과거 세션의 노출을 소급해서 만들지 않는다.
-- 판정은 Claude와 Codex의 실제 노출 기록을 합산한다. 양쪽 각각 15세션부터 재발률과 사람 교정률을 비교한다. pi는 수집만 한다.
+- 판정은 Claude와 Codex의 실제 노출 기록을 합산한다. 양쪽 각각 15세션부터 재발과 사람 교정을 비교한다. pi는 수집만 한다.
 - differential harness 는 sutdol 쪽을 `SUTDOL_SOURCES=claude` 로 돌린다(learn.py 는 Claude Code 만 읽는다).
 
 ## 개발 규칙

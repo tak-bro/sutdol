@@ -77,7 +77,7 @@ fn render_init(bin: &str, state_dir: &Path, path: &str, local: bool) -> String {
     let hook = |args: &str| json!({"type": "command", "command": format!("{sh_bin} {prefix}hook{args}"), "timeout": 5});
     let claude = json!({"hooks": {
         "UserPromptSubmit": [{"hooks": [hook("")]}],
-        "PreToolUse": [{"matcher": "Bash|Skill|Read|Edit|Write|REPL", "hooks": [hook("")]}],
+        "PreToolUse": [{"matcher": "*", "hooks": [hook("")]}],
     }});
     let codex = json!({"hooks": {
         "UserPromptSubmit": [{"hooks": [hook(" --codex")]}],
