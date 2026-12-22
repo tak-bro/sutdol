@@ -188,9 +188,6 @@ pub(crate) fn project_of(cwd: &str) -> String {
     claude_code::project_name(&encoded)
 }
 
-/// Codex and pi files over this are skipped (the day stays open): a rollout can be tens of MB.
-pub(crate) const MAX_FILE_BYTES: u64 = 64 << 20;
-
 pub(crate) fn err(msg: &str) {
     eprintln!("self-improve: {msg}");
 }
@@ -251,14 +248,14 @@ fn oldest_secs(days: &BTreeSet<String>) -> f64 {
 }
 
 /// List every `.jsonl` as a pending session `<prefix>-<stem>`: opening it reads a file at least as new as the oldest
-/// wanted day (a bigger one than `max_bytes` is an error) and `translate` turns the file into the session's project
-/// and Claude Code shaped rows.
+/// wanted day and `translate` turns the file into the session's project and Claude Code shaped rows. No size cap: a
+/// skipped file keeps every day of the walk open, so one long session would stop learning from all of them. The
+/// translators read a line at a time instead.
 fn read_sessions(
     files: Vec<PathBuf>,
     days: &BTreeSet<String>,
     prefix: &'static str,
     translate: fn(&Path) -> io::Result<(String, String)>,
-    max_bytes: u64,
     scan: &mut Scan,
 ) {
     let oldest = oldest_secs(days);
@@ -267,12 +264,6 @@ fn read_sessions(
             let m = fs::metadata(path)?;
             if mtime_secs(&m)? < oldest {
                 return Ok(None);
-            }
-            if m.len() > max_bytes {
-                return Err(io::Error::other(format!(
-                    "larger than {} MiB",
-                    max_bytes >> 20
-                )));
             }
             let (project, text) = translate(path)?;
             let stem = path

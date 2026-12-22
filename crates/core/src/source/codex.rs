@@ -19,21 +19,11 @@ use std::path::{Path, PathBuf};
 
 pub struct Codex {
     root: PathBuf,
-    max_bytes: u64,
 }
 
 impl Codex {
     pub fn new(root: impl Into<PathBuf>) -> Codex {
-        Codex {
-            root: root.into(),
-            max_bytes: super::MAX_FILE_BYTES,
-        }
-    }
-
-    /// A different size cap (a bigger file is skipped and keeps its days open); tests use a tiny one.
-    pub fn with_max_bytes(mut self, max_bytes: u64) -> Codex {
-        self.max_bytes = max_bytes;
-        self
+        Codex { root: root.into() }
     }
 }
 
@@ -280,14 +270,7 @@ impl TranscriptSource for Codex {
         }
         let mut files = Vec::new();
         jsonl_files(&self.root, true, &mut files, &mut scan.complete);
-        read_sessions(
-            files,
-            days,
-            "codex",
-            translate_file,
-            self.max_bytes,
-            &mut scan,
-        );
+        read_sessions(files, days, "codex", translate_file, &mut scan);
         Ok(scan)
     }
 }

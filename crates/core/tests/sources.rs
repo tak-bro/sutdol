@@ -4,6 +4,7 @@
 use serde_json::Value;
 use std::collections::BTreeSet;
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use sutdol_core::config::Config;
@@ -470,17 +471,48 @@ fn codex_interactive_session_still_has_its_correction() {
     }
 }
 
+/// A long-running session's transcript passes 64 MiB. Skipping it kept every day of the walk open, so no agent's facts
+/// were extracted until it left the window.
 #[test]
-fn codex_oversized_file_is_skipped() {
+fn a_transcript_over_64_mib_is_read_and_closes_the_day() {
     let t = Tmp::new();
-    let file = t.path("codex/2026/11/07/rollout-1.jsonl");
-    fs::create_dir_all(file.parent().unwrap()).unwrap();
-    fs::write(&file, format!("{}\n{}\n", meta(), command("c1", PUSH, 1))).unwrap();
-    let small = Codex::new(t.path("codex")).with_max_bytes(10);
-    let (ev, complete) = retain::walk_days(&small, &days()).unwrap();
-    assert!(ev.is_empty() && !complete);
-    let (ev, complete) = retain::walk_days(&Codex::new(t.path("codex")), &days()).unwrap();
-    assert!(ev.len() == 1 && complete);
+    let filler = format!(
+        "{{\"timestamp\":\"2026-11-07T09:00:00Z\",\"type\":\"response_item\",\"payload\":{{\"text\":\"{}\"}}}}\n",
+        "x".repeat(1 << 20)
+    );
+    let write = |rel: &str, head: &str, tail: &str| {
+        let path = t.path(rel);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let mut out = std::io::BufWriter::new(fs::File::create(&path).unwrap());
+        writeln!(out, "{head}").unwrap();
+        for _ in 0..65 {
+            out.write_all(filler.as_bytes()).unwrap();
+        }
+        writeln!(out, "{tail}").unwrap();
+        out.flush().unwrap();
+        assert!(fs::metadata(&path).unwrap().len() > 64 << 20);
+    };
+    write(
+        "codex/2026/11/07/rollout-1.jsonl",
+        &meta(),
+        &command("c1", PUSH, 1),
+    );
+    write(
+        "pi/--Users-x-workspace-alpha--/2026-11-07T09-00-00_p1.jsonl",
+        &pi_header(),
+        &format!(
+            "{}\n{}",
+            pi_call(1, "bash", "gh pr list"),
+            pi_result(2, true)
+        ),
+    );
+    for source in [
+        Box::new(Codex::new(t.path("codex"))) as Box<dyn TranscriptSource>,
+        Box::new(Pi::new(t.path("pi"))),
+    ] {
+        let (ev, complete) = retain::walk_days(source.as_ref(), &days()).unwrap();
+        assert!(ev.len() == 1 && complete);
+    }
 }
 
 #[cfg(unix)]
