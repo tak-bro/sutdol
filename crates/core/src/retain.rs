@@ -555,7 +555,8 @@ pub fn run(
         }
         tx.commit()?;
     }
-    let (mut kept, mut unread, mut model_failed) = (0, 0, 0);
+    let (mut kept, mut model_failed) = (0, 0);
+    let mut unread: Vec<&str> = Vec::new();
     for d in &days {
         let row: Option<(i64, i64)> = con
             .query_row(
@@ -570,7 +571,7 @@ pub fn run(
             )
             .optional()?;
         if !matches!(row, Some((done, _)) if done != 0) {
-            unread += 1;
+            unread.push(d);
         }
         if !matches!(row, Some((done, 0)) if done != 0) {
             continue; // facts wait for a complete walk
@@ -583,15 +584,24 @@ pub fn run(
             model_failed += 1;
         }
     }
+    // Said on the line a daily log keeps: "facts +0" alone looks the same as a day with nothing to learn.
+    let waiting = if unread.is_empty() {
+        String::new()
+    } else {
+        format!(
+            " · no facts until every transcript can be read: {}",
+            unread.join(", ")
+        )
+    };
     println!(
-        "retain: events +{added}, facts +{kept} ({})",
+        "retain: events +{added}, facts +{kept} ({}){waiting}",
         days.join(", ")
     );
     Ok(Some(Report {
         added,
         kept,
+        unread: unread.len(),
         days,
-        unread,
         model_failed,
     }))
 }

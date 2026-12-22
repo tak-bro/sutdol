@@ -3,7 +3,9 @@
 //! tool_use blocks (thinking dropped), toolResult -> a tool_result with `isError`, system dropped. The session id
 //! is `pi-<file stem>`.
 
-use super::{Scan, TranscriptSource, err, jsonl_files, os_message, project_of, read_sessions};
+use super::{
+    Scan, TranscriptSource, each_line, err, jsonl_files, os_message, project_of, read_sessions,
+};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::fs;
@@ -12,21 +14,11 @@ use std::path::PathBuf;
 
 pub struct Pi {
     root: PathBuf,
-    max_bytes: u64,
 }
 
 impl Pi {
     pub fn new(root: impl Into<PathBuf>) -> Pi {
-        Pi {
-            root: root.into(),
-            max_bytes: super::MAX_FILE_BYTES,
-        }
-    }
-
-    /// A different size cap (a bigger file is skipped and keeps its days open); tests use a tiny one.
-    pub fn with_max_bytes(mut self, max_bytes: u64) -> Pi {
-        self.max_bytes = max_bytes;
-        self
+        Pi { root: root.into() }
     }
 }
 
@@ -94,19 +86,14 @@ fn message_row(ts: &str, uuid: &str, m: &Value) -> Option<Value> {
     }
 }
 
-/// `translate` over a session file (pi sessions are small: read whole).
+/// A session file, read a line at a time -> (project from the header cwd, Claude Code shaped rows one per line). A
+/// malformed row is skipped.
 fn translate_file(path: &std::path::Path) -> io::Result<(String, String)> {
-    Ok(translate(&String::from_utf8_lossy(&fs::read(path)?)))
-}
-
-/// Raw pi session text -> (project from the header cwd, Claude Code shaped rows one per line). A malformed row is
-/// skipped.
-fn translate(raw: &str) -> (String, String) {
     let mut project: Option<String> = None;
     let mut text = String::new();
-    for line in raw.split('\n') {
+    each_line(fs::File::open(path)?, false, |line| {
         let Ok(row) = serde_json::from_str::<Value>(line) else {
-            continue;
+            return true;
         };
         match row.get("type").and_then(Value::as_str) {
             Some("session") => {
@@ -122,7 +109,7 @@ fn translate(raw: &str) -> (String, String) {
                     row.get("id").and_then(Value::as_str),
                     row.get("message"),
                 ) else {
-                    continue;
+                    return true;
                 };
                 if let Some(r) = message_row(ts, id, m) {
                     text.push_str(&format!("{r}\n"));
@@ -130,8 +117,9 @@ fn translate(raw: &str) -> (String, String) {
             }
             _ => {}
         }
-    }
-    (project.unwrap_or_default(), text)
+        true
+    })?;
+    Ok((project.unwrap_or_default(), text))
 }
 
 impl TranscriptSource for Pi {
@@ -165,7 +153,7 @@ impl TranscriptSource for Pi {
         for dir in dirs {
             jsonl_files(&dir, false, &mut files, &mut scan.complete);
         }
-        read_sessions(files, days, "pi", translate_file, self.max_bytes, &mut scan);
+        read_sessions(files, days, "pi", translate_file, &mut scan);
         Ok(scan)
     }
 }

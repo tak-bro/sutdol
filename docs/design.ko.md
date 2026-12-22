@@ -86,8 +86,8 @@ retain 은 Claude Code 말고 Codex CLI·pi 의 세션에서도 실패한 명령
 - **pi** — `PI_CODING_AGENT_SESSION_DIR`, 없으면 `~/.pi/agent/sessions` 아래 `<cwd 인코딩>/*.jsonl`. `toolResult` 의 `isError` 는 error
   (`bash`·`guarded_bash` 는 `Bash` 로 번역돼 `bash:<프로그램>` 스코프가 붙는다), `user` 메시지는 사람 턴이다. edit의 `oldText`·`newText`는 호출 문맥에서 제외한다. `system` 은 버린다.
 - 루트가 없으면 읽을 게 없는 것이다(완료로 센다). 파일이나 디렉터리를 못 읽으면 그 날은 열린 채로 남아 다음 run 에 다시 본다 —
-  Claude 날도 같이 열려 있다. 깨진 row 는 그 row 만 버린다.
-- 헤드리스 `codex exec` 세션(`originator` 가 `codex_exec`)의 프롬프트는 사람 턴이 아니다(Claude 의 `sdk-cli` 와 같다). Codex·pi 파일은 64 MiB 를 넘으면 건너뛰고(stderr 한 줄) 그 날을 열어 두며, 심링크 `.jsonl` 은 읽지 않는다.
+  Claude 날도 같이 열려 있고, `retain:` 줄 끝에 기다리는 날짜를 적는다. 깨진 row 는 그 row 만 버린다.
+- 헤드리스 `codex exec` 세션(`originator` 가 `codex_exec`)의 프롬프트는 사람 턴이 아니다(Claude 의 `sdk-cli` 와 같다). 파일 크기 상한은 없다 — 세 에이전트 모두 원본을 한 줄씩 읽는다. 상한을 두면 긴 세션 하나가 창 안의 모든 날을 열어 두어 사실 추출이 멈춘다. 심링크 `.jsonl` 은 읽지 않는다.
 - 하루 사실 추출 예산은 전체 80건이다. 재시도까지 포함해 그날 시도한 건수가 가장 적은 에이전트부터 배정하고 남는 몫은 다른 에이전트가 쓴다.
 - `sutdol init` 의 Codex `hooks.json` 을 붙이고 Codex `/hooks`에서 `sutdol hook --codex`의 UserPromptSubmit과 Bash PreToolUse를 신뢰하면 대화형 세션에서 교훈을 시험한다. 훅은 세션 UUID를 수집기와 같은 `codex-<rollout 파일명에서 확장자 제외>`로 변환한다. 과거 세션의 노출을 소급해서 만들지 않는다.
 - 판정은 Claude와 Codex의 실제 노출 기록을 합산한다. 양쪽 각각 15세션부터 재발률과 사람 교정률을 비교한다. pi는 수집만 한다.
