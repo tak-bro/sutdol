@@ -498,7 +498,7 @@ fn promote_skill(cfg: &Config, obs: &Obs, target: &str) -> (bool, String) {
     let name = target.rsplit('/').nth(1).unwrap_or("");
     let subject = format!("docs(learn): promote {} to {name}", obs.id);
     let body = format!(
-        "learn.py judge: observation {} (scope {}) recurred less in treated sessions than in holdout ones.\nOnly the '## Learned' section of {target} changes.",
+        "sutdol judge: observation {} (scope {}) recurred less in treated sessions than in holdout ones.\nOnly the '## Learned' section of {target} changes.",
         obs.id, obs.scope
     );
     let opened = fetch_base(cfg).and_then(|()| open_worktree(cfg, &format!("learn-{}", obs.id)));
@@ -575,7 +575,7 @@ fn route_issue(cfg: &Config, con: &Connection, obs: &Obs) -> rusqlite::Result<(b
     );
     let note_text = clip_str(
         &format!(
-            "learn.py observation {} · scope {} · kind {} · {seen} (evidence: learn.py status, ~/.claude/state/learn/learn.db)",
+            "sutdol observation {} · scope {} · kind {} · {seen} (evidence: sutdol status, ~/.claude/state/learn/learn.db)",
             obs.id, obs.scope, obs.kind
         ),
         600,
