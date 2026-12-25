@@ -1,4 +1,6 @@
-//! Ports learn-recall.py `scope`, `bash_program`, `script_of`: the scope names retain stores must match the hook's.
+//! The scope names of a call (from learn-recall.py `scope`, `bash_program`, `script_of`): retain and the hook share them, so a
+//! stored name is the one the hook looks up. Unlike the Python reference, `bash_program` never takes a keyword, a loop
+//! header or a flag for a program.
 
 use crate::pystr::{clip, compile, found, split};
 use fancy_regex::Regex;
@@ -12,7 +14,7 @@ const SETUP_PROGRAMS: [&str; 11] = [
 ];
 
 static ASSIGN: LazyLock<Regex> = LazyLock::new(|| compile(r"^[A-Za-z_]\w*=", ""));
-static PROGRAM: LazyLock<Regex> = LazyLock::new(|| compile(r"\A[\w.+-]{1,40}\z", ""));
+static PROGRAM: LazyLock<Regex> = LazyLock::new(|| compile(r"\A[\w.+][\w.+-]{0,39}\z", ""));
 static INTERPRETERS: LazyLock<Regex> = LazyLock::new(|| {
     compile(
         r"\A(?:python[\d.]*|bash|sh|zsh|node|bun|deno|ruby|perl)\z",
@@ -121,16 +123,25 @@ fn segments(cmd: &str) -> Vec<&str> {
     out
 }
 
-/// The program a Bash command runs: the first segment's past VAR=x, wrappers and shell setup; "" when none reads as one.
+/// The program a Bash command runs: the first segment's past VAR=x, wrappers, shell setup and shell syntax (a loop or
+/// case header, a keyword, `[[ … ]]`), so `for f in *; do sips …` is `sips`; "" when none reads as one. A flag is
+/// never a program, and neither is a word inside an assignment's `$(…)` (`d=$(git rev-parse HEAD)`).
 pub fn bash_program(cmd: Option<&str>) -> String {
     for seg in segments(cmd.unwrap_or("")) {
         let mut words = split(seg);
         let skip = words
             .iter()
-            .take_while(|w| WRAPPERS.contains(w) || found(&ASSIGN, w))
+            .take_while(|w| WRAPPERS.contains(w) || OPENERS.contains(w) || found(&ASSIGN, w))
             .count();
+        // `d=$(git rev-parse HEAD)` splits inside the substitution: what follows is its arguments, not a command
+        let inside = words[..skip].iter().any(|w| {
+            w.matches('(').count() > w.matches(')').count() || w.matches('`').count() % 2 == 1
+        });
         words.drain(..skip);
         let Some(first) = words.first() else { continue };
+        if inside || HEADERS.contains(first) || KEYWORDS.contains(first) {
+            continue;
+        }
         let mut name = basename(first.trim_matches(&['\'', '"', '(', ')'][..])).to_string();
         if SETUP_PROGRAMS.contains(&name.as_str()) {
             continue;
@@ -151,9 +162,13 @@ pub fn bash_program(cmd: Option<&str>) -> String {
 }
 
 /// Shell words that open, continue or close a compound command: never a program.
-const KEYWORDS: [&str; 22] = [
+const KEYWORDS: [&str; 23] = [
     "if", "then", "else", "elif", "fi", "while", "until", "do", "done", "esac", "in", "break",
-    "continue", "return", "exit", "{", "}", "!", "[[", "]]", "(", ")",
+    "continue", "return", "exit", "{", "}", "!", "[[", "]]", "[", "(", ")",
+];
+/// The `KEYWORDS` a command can follow in the same segment (`do cargo test`, `if git diff --quiet`).
+const OPENERS: [&str; 9] = [
+    "if", "then", "else", "elif", "while", "until", "do", "!", "{",
 ];
 /// A segment opening with one of these is a loop or case header: its words are names and patterns.
 const HEADERS: [&str; 4] = ["for", "case", "select", "function"];
@@ -224,9 +239,6 @@ pub fn bash_steps(cmd: &str) -> Vec<String> {
     let mut out = Vec::new();
     for seg in segments(&cmd) {
         let words = split(seg);
-        if words.first().is_some_and(|w| HEADERS.contains(w)) {
-            continue;
-        }
         let rest: Vec<&str> = words
             .iter()
             .copied()
@@ -340,6 +352,27 @@ mod tests {
             assert_eq!(bash_program(Some(cmd)), want, "{cmd}");
         }
         assert_eq!(bash_program(None), "");
+    }
+
+    #[test]
+    fn bash_program_skips_shell_syntax() {
+        for (cmd, want) in [
+            ("for f in a.png b.png; do sips -Z 100 $f; done", "sips"),
+            ("for f in *.md", ""),
+            ("if git diff --quiet; then echo ok; fi", "git"),
+            ("while ! nc -z localhost 80; do sleep 1; done", "nc"),
+            ("[[ -d x ]] && cargo test", "cargo"),
+            ("case $x in", ""),
+            ("done", ""),
+            ("d=$(ls -d foo)", ""),
+            ("d=$(git rev-parse HEAD)", ""),
+            ("d=$(ls -d foo) && cargo test", "cargo"),
+            ("if [ -f x ]; then make build; fi", "make"),
+            ("FOO=$(pwd) cargo test", "cargo"),
+            ("cd wt && for n in 7 8; do gh pr view $n; done", "gh"),
+        ] {
+            assert_eq!(bash_program(Some(cmd)), want, "{cmd}");
+        }
     }
 
     #[test]

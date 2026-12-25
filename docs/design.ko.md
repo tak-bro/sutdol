@@ -97,7 +97,7 @@ retain 은 Claude Code 말고 Codex CLI·pi 의 세션에서도 실패한 명령
   `CommandExecution` 은 exit code 가 0 이 아니면 error, `UserMessage`(옛 파일은 `user_message`)는 사람이 친 턴이다. 구형과 신형이 섞이면 연속된 같은 내용의 두 형식만 한 턴으로 센다. developer·주입된
   `response_item` 메시지는 사람 턴이 아니다.
 - **pi** — `PI_CODING_AGENT_SESSION_DIR`, 없으면 `~/.pi/agent/sessions` 아래 `<cwd 인코딩>/*.jsonl`. `toolResult` 의 `isError` 는 error
-  (`bash`·`guarded_bash` 는 `Bash` 로 번역돼 `bash:<프로그램>` 스코프가 붙는다), `user` 메시지는 사람 턴이다. edit의 `oldText`·`newText`는 호출 문맥에서 제외한다. `system` 은 버린다.
+  (`bash`·`guarded_bash` 는 `Bash` 로 번역돼 `bash:<프로그램>` 스코프가 붙는다 — 셸 키워드·루프 머리·플래그는 프로그램이 아니라서 `for f in *; do sips …` 는 `bash:sips` 다), `user` 메시지는 사람 턴이다. edit의 `oldText`·`newText`는 호출 문맥에서 제외한다. `system` 은 버린다.
 - 루트가 없으면 읽을 게 없는 것이다(완료로 센다). 파일이나 디렉터리를 못 읽으면 그 날은 열린 채로 남아 다음 run 에 다시 본다 —
   Claude 날도 같이 열려 있고, `retain:` 줄 끝에 기다리는 날짜를 적는다. 깨진 row 는 그 row 만 버린다.
 - 헤드리스 `codex exec` 세션(`originator` 가 `codex_exec`)의 프롬프트는 사람 턴이 아니다(Claude 의 `sdk-cli` 와 같다). 파일 크기 상한은 없다 — 세 에이전트 모두 원본을 한 줄씩 읽는다. 상한을 두면 긴 세션 하나가 창 안의 모든 날을 열어 두어 사실 추출이 멈춘다. 심링크 `.jsonl` 은 읽지 않는다.
